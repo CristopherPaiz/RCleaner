@@ -745,7 +745,7 @@ checksum = "a31eee39dddec8330830986fcd7625edb5a24ec90ea038215273bbc3adb08ac6"
 
 [[package]]
 name = "crp-cli"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "clap",
@@ -759,7 +759,7 @@ dependencies = [
 
 [[package]]
 name = "crp-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "dirs 7.0.0",
  "glob",
@@ -776,7 +776,7 @@ dependencies = [
 
 [[package]]
 name = "crp-disk"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "blake3",
  "crp-core",
@@ -789,7 +789,7 @@ dependencies = [
 
 [[package]]
 name = "crp-modules"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "crp-core",
  "crp-platform",
@@ -802,7 +802,7 @@ dependencies = [
 
 [[package]]
 name = "crp-platform"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "png 0.18.1",
  "serde",
@@ -3111,7 +3111,7 @@ dependencies = [
 
 [[package]]
 name = "rcleaner"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "base64 0.22.1",
  "crp-core",
