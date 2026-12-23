@@ -121,8 +121,9 @@ Texts go in `locales/*.json` (see below): `module.dev.deno.name`,
 
 `Target` options: `.names(&["*.log"])`, `.older_than_hours(24)`,
 `.max_depth(1)`, `.risk(Risk::Moderate)`, `.admin(true)`, `.keep(paths)`
-(never touch these), `.hardlinks()` (count only what is really freed), `.label(…)`
-and `.detail(…)` for dynamic texts (model names, paths).
+(never touch these), `.hardlinks()` (count only what is really freed: exact up
+to 6,000 files, estimated from a sample beyond that, because each one has to be
+opened), `.label(…)` and `.detail(…)` for dynamic texts (model names, paths).
 `Target::paths(...)` deletes whole paths (e.g. a model).
 
 Custom logic (Recycle Bin, Ollama, projects): implement `CleanerModule`
@@ -181,8 +182,10 @@ app/src-tauri/src/
 - `--background` (autostart) starts without a window; `--wait-pid` lets a
   relaunch (e.g. as administrator) wait for the old instance to exit.
   `tauri-plugin-single-instance` forwards a second launch to `tray::show`.
-- Deleting emits `crp://delete` (done/total/current) and `crp://now` (path
-  being removed, every 100 ms, from `CancelToken::current`).
+- Deleting emits `crp://delete` (done/total/current). Analyzing and deleting
+  emit `crp://now` (current path and files checked, every 100 ms, from
+  `CancelToken::current` and `seen`): anything that walks many files calls
+  `CancelToken::look`, so the screen never looks frozen.
 
 - Heavy work runs in `spawn_blocking`; progress through the events
   `crp://progress`, `crp://disk` (every 150 ms) and `crp://dupes`.

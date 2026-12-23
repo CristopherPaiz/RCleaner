@@ -2,7 +2,7 @@ use crate::env::Env;
 use crate::settings::Settings;
 use std::collections::HashSet;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
 /// Mando de una tarea compartido entre la UI y los hilos de trabajo:
@@ -12,6 +12,7 @@ use std::sync::{Arc, Mutex};
 pub struct CancelToken {
     cancelled: Arc<AtomicBool>,
     current: Arc<Mutex<Option<PathBuf>>>,
+    seen: Arc<AtomicU64>,
 }
 
 impl CancelToken {
@@ -33,6 +34,19 @@ impl CancelToken {
         if let Ok(mut c) = self.current.try_lock() {
             *c = Some(path.to_path_buf());
         }
+    }
+
+    /// Cuenta un archivo o carpeta revisado al analizar y anota de vez en
+    /// cuando por dónde va: así se ve que un análisis largo sigue vivo.
+    pub fn look(&self, path: &Path) {
+        if self.seen.fetch_add(1, Ordering::Relaxed) % 64 == 0 {
+            self.set_current(path);
+        }
+    }
+
+    /// Archivos y carpetas revisados con [`look`](Self::look).
+    pub fn seen(&self) -> u64 {
+        self.seen.load(Ordering::Relaxed)
     }
 
     /// Última ruta anotada con [`set_current`](Self::set_current).

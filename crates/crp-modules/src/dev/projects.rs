@@ -111,6 +111,7 @@ fn find_artifacts(root: &Path, ctx: &ScanContext) -> Vec<(PathBuf, Kind)> {
             continue;
         }
         let path = entry.path();
+        ctx.cancel.look(path);
         if ctx.is_excluded(path) {
             it.skip_current_dir();
             continue;

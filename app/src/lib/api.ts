@@ -328,9 +328,9 @@ export const api = {
   openLink: (target: Link) => invoke<void>("open_link", { target }),
   toTray: () => invoke<void>("to_tray"),
   findingPath: (id: string) => invoke<string | null>("finding_path", { id }),
-  /** Ruta que se está eliminando (o `null` al terminar). */
-  onNow: (cb: (path: string | null) => void): Promise<UnlistenFn> =>
-    listen<{ path: string | null }>("crp://now", (e) => cb(e.payload.path)),
+  /** Ruta que se está analizando o eliminando (o `null` al terminar) y archivos revisados. */
+  onNow: (cb: (now: { path: string | null; files: number }) => void): Promise<UnlistenFn> =>
+    listen<{ path: string | null; files: number }>("crp://now", (e) => cb(e.payload)),
   onDelete: (cb: (p: DeleteProgress) => void): Promise<UnlistenFn> =>
     listen<DeleteProgress>("crp://delete", (e) => cb(e.payload)),
 

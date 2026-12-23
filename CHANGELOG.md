@@ -13,6 +13,19 @@ Sections: `Added`, `Changed`, `Fixed`, `Removed`, `Security`.
 
 ## [Unreleased]
 
+### Changed
+
+- While Cleanup analyzes you can see it working: which cleaners are running,
+  the folder being checked, how many files so far and the time. If one takes
+  long, it says why.
+
+### Fixed
+
+- Analyzing with pnpm, Bun or uv got stuck near the end for minutes (since
+  0.1.7), and deleting those folders was slow too. Both are as fast as before
+  again; in folders with thousands of files, the space you get back is worked
+  out from the largest files and a sample of the rest.
+
 ## [0.1.7] - 2026-12-22
 
 ### Added

@@ -119,7 +119,10 @@ Los textos van en `locales/*.json` (ver más abajo): `module.dev.deno.name`,
 `module.dev.deno.detail.cache`.
 
 Opciones de `Target`: `.names(&["*.log"])`, `.older_than_hours(24)`,
-`.max_depth(1)`, `.risk(Risk::Moderate)`, `.admin(true)`, `.label(…)` y
+`.max_depth(1)`, `.risk(Risk::Moderate)`, `.admin(true)`, `.keep(rutas)`
+(nunca tocarlas), `.hardlinks()` (contar sólo lo que se libera de verdad: exacto
+hasta 6000 archivos y, a partir de ahí, estimado con una muestra, porque hay que
+abrirlos uno a uno), `.label(…)` y
 `.detail(…)` para textos dinámicos (nombres de modelos, rutas).
 `Target::paths(...)` borra rutas completas (p. ej. un modelo).
 
@@ -181,8 +184,10 @@ app/src-tauri/src/
   que un relanzamiento (p. ej. como administrador) espere a que salga la
   instancia anterior. `tauri-plugin-single-instance` manda un segundo arranque
   a `tray::show`.
-- Borrar emite `crp://delete` (hecho/total/actual) y `crp://now` (ruta que se
-  está borrando, cada 100 ms, desde `CancelToken::current`).
+- Borrar emite `crp://delete` (hecho/total/actual). Analizar y borrar emiten
+  `crp://now` (ruta actual y archivos revisados, cada 100 ms, desde
+  `CancelToken::current` y `seen`): lo que recorre muchos archivos llama a
+  `CancelToken::look`, para que la pantalla nunca parezca parada.
 
 - Trabajo pesado en `spawn_blocking`; progreso por eventos `crp://progress`,
   `crp://disk` (cada 150 ms) y `crp://dupes`.

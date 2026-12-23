@@ -3,7 +3,7 @@
   import { bulkPick } from "../lib/results";
   import { isSelected } from "../lib/selectors";
   import { api, type Finding } from "../lib/api";
-  import { formatBytes, modeColors, splitPath } from "../lib/format";
+  import { formatBytes, formatCount, formatElapsed, modeColors, splitPath } from "../lib/format";
   import Amount from "../components/Amount.svelte";
   import ResultList from "../components/ResultList.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
@@ -28,7 +28,23 @@
   const totalBytes = $derived(findings.reduce((s, f) => s + f.bytes, 0));
   const percent = $derived(app.progress.total ? Math.round((app.progress.done / app.progress.total) * 100) : 0);
   const needsAdmin = $derived(!app.info?.is_admin && findings.some((f) => f.requires_admin));
-  const moduleName = $derived(app.modules.find((m) => m.id === app.progress.current)?.name ?? "");
+
+  /** Sin terminar ningún limpiador en este tiempo se explica por qué tarda. */
+  const SLOW_MS = 6000;
+  /** Lo que se analiza ahora (no lo último que terminó): dos nombres y cuántos más. */
+  const runningNow = $derived.by(() => {
+    const names = app.running.map((id) => app.modules.find((m) => m.id === id)?.name ?? id);
+    const rest = names.length - 2;
+    return names.slice(0, 2).join(" · ") + (rest > 0 ? ` +${rest}` : "");
+  });
+  let clock = $state(Date.now());
+  $effect(() => {
+    if (app.phase !== "scanning") return;
+    clock = Date.now();
+    const timer = setInterval(() => (clock = Date.now()), 500);
+    return () => clearInterval(timer);
+  });
+  const slow = $derived(clock - app.steppedAt >= SLOW_MS);
 
   const freed = $derived(app.cleanReport?.outcomes.reduce((s, o) => s + o.freed_bytes, 0) ?? 0);
   const skipped = $derived(app.cleanReport?.outcomes.reduce((s, o) => s + o.skipped_items, 0) ?? 0);
@@ -131,8 +147,22 @@
       {#if scanning}
         <div class="blk" transition:fade={{ duration: 220 }}>
           <h1>{t("ui.clean.analyzing")}</h1>
-          <p class="dim lead">{moduleName || t("ui.clean.preparing")}</p>
-          <p class="faint num small">{t("ui.clean.progress", { done: app.progress.done, total: app.progress.total })}</p>
+          <p class="dim lead">{runningNow || t("ui.clean.preparing")}</p>
+          <p class="looking mono faint" title={activity.now}>
+            {#if activity.now}
+              {@const [dir, name] = splitPath(activity.now)}
+              <span class="dir">{dir}\</span><span class="name">{name}</span>
+            {/if}
+          </p>
+          <p class="num small">
+            {t("ui.clean.progress", {
+              done: app.progress.done,
+              total: app.progress.total,
+              files: formatCount(activity.files),
+              time: formatElapsed(clock - app.startedAt),
+            })}
+          </p>
+          <p class="faint small still" class:slow>{t(slow ? "ui.clean.still" : "ui.clean.tap_stop")}</p>
         </div>
       {:else}
         <div class="blk" transition:fade={{ duration: 220 }}>
@@ -347,6 +377,12 @@
   .nm { display: inline-grid; }
   .nm::after { content: attr(data-t); font-weight: 600; height: 0; visibility: hidden; overflow: hidden; }
   .lead { font-size: 15px; max-width: 56ch; }
+  /* Alto fijo: la ruta cambia varias veces por segundo y nada se mueve. */
+  .looking { display: flex; justify-content: center; width: min(640px, 100%); height: 1.5em; font-size: 12px; white-space: nowrap; }
+  .looking .dir { overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .looking .name { overflow: hidden; text-overflow: ellipsis; flex-shrink: 0; max-width: 60%; }
+  .still { transition: color 0.3s; }
+  .still.slow { color: var(--text-2); }
   .small { font-size: 12px; }
   .modes { margin-top: 26px; display: flex; flex-direction: column; align-items: center; gap: 12px; max-width: 100%; }
   .desc { display: grid; width: 60ch; max-width: 100%; height: 4.5em; line-height: 1.5; font-size: 13px; }

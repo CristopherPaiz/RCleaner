@@ -34,7 +34,7 @@
       api.onProgress((e) => app.onProgress(e)),
       api.onDiskProgress((p) => (space.progress = p)),
       api.onDupesProgress((p) => (dupes.progress = p)),
-      api.onNow((p) => (activity.now = p)),
+      api.onNow((e) => activity.onNow(e)),
       api.onDelete((p) => activity.onDelete(p)),
       api.onUpdateProgress((p) => update.onProgress(p)),
     ];

@@ -26,25 +26,29 @@ const PROGRESS_EVENT: &str = "crp://progress";
 /// Ruta que se está eliminando ahora mismo (`{ "path": … }`).
 pub const NOW_EVENT: &str = "crp://now";
 
-/// Mientras `running`, emite cada 100 ms la ruta anotada en `token`.
+/// Mientras `running`, emite cada 100 ms la ruta anotada en `token` y cuántos
+/// archivos lleva revisados.
 pub fn now_ticker(app: AppHandle, token: CancelToken) -> Arc<AtomicBool> {
     #[derive(Serialize, Clone)]
     struct Now {
         path: Option<PathBuf>,
+        files: u64,
     }
     let running = Arc::new(AtomicBool::new(true));
     let flag = running.clone();
     std::thread::spawn(move || {
-        let mut last = None;
+        let mut last = (None, 0);
         while flag.load(Ordering::Relaxed) {
-            let path = token.current();
-            if path != last {
-                let _ = app.emit(NOW_EVENT, Now { path: path.clone() });
-                last = path;
+            let now = (token.current(), token.seen());
+            if now != last {
+                let (path, files) = now.clone();
+                let _ = app.emit(NOW_EVENT, Now { path, files });
+                last = now;
             }
             std::thread::sleep(Duration::from_millis(100));
         }
-        let _ = app.emit(NOW_EVENT, Now { path: None });
+        let files = token.seen();
+        let _ = app.emit(NOW_EVENT, Now { path: None, files });
     });
     running
 }
@@ -308,14 +312,16 @@ pub async fn scan(
     let engine = lock(&state.engine).clone();
     let mut ctx = state.fresh_context();
     ctx.component_store &= !quick.unwrap_or(false);
+    let ticker = now_ticker(app.clone(), ctx.cancel.clone());
     let report = tauri::async_runtime::spawn_blocking(move || {
         let sink = move |e: ProgressEvent| {
             let _ = app.emit(PROGRESS_EVENT, e);
         };
         engine.scan(&selectors, &ctx, &sink)
     })
-    .await
-    .map_err(err)?;
+    .await;
+    ticker.store(false, Ordering::Relaxed);
+    let report = report.map_err(err)?;
 
     *lock(&state.last_scan) = report.findings.clone();
     Ok(report)

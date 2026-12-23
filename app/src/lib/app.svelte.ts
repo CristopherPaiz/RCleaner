@@ -13,6 +13,7 @@ import {
   type Settings,
   type SystemInfo,
 } from "./api";
+import { activity } from "./activity.svelte";
 import { i18n, resolveLang, t } from "./i18n.svelte";
 import { space } from "./space.svelte";
 import { toasts } from "./toast.svelte";
@@ -60,6 +61,11 @@ class AppStore {
   report = $state<ScanReport | null>(null);
   cleanReport = $state<CleanReport | null>(null);
   progress = $state({ done: 0, total: 0, current: "" });
+  /** Limpiadores que se están analizando ahora, del que más lleva al que menos. */
+  running = $state<string[]>([]);
+  /** Cuándo empezó la tarea y cuándo avanzó por última vez (ms). */
+  startedAt = $state(0);
+  steppedAt = $state(0);
   /** El análisis lo hizo la app sola: sin lo que tarda minutos (DISM). */
   quick = $state(false);
   readonly selected = new SvelteSet<string>();
@@ -174,9 +180,22 @@ class AppStore {
   }
 
   onProgress(e: ProgressEvent) {
-    if (e.type === "scan_started" || e.type === "clean_started") this.progress = { done: 0, total: e.total, current: "" };
-    else if (e.type === "module_finished") this.progress = { done: e.done, total: e.total, current: e.module_id };
-    else if (e.type === "finding_cleaned") this.progress = { done: e.done, total: e.total, current: e.finding_id };
+    if (e.type === "module_started") {
+      this.running.push(e.module_id);
+      return;
+    }
+    this.steppedAt = Date.now();
+    if (e.type === "scan_started" || e.type === "clean_started") {
+      this.progress = { done: 0, total: e.total, current: "" };
+      this.running = [];
+      this.startedAt = this.steppedAt;
+    } else if (e.type === "module_finished") {
+      this.running = this.running.filter((id) => id !== e.module_id);
+      // Llegan de varios hilos: el porcentaje nunca retrocede.
+      if (e.done > this.progress.done) this.progress = { done: e.done, total: e.total, current: e.module_id };
+    } else if (e.type === "finding_cleaned") {
+      this.progress = { done: e.done, total: e.total, current: e.finding_id };
+    }
   }
 
   /** Cambia el modo de limpieza (descarta un resultado de otro modo). */
@@ -222,6 +241,10 @@ class AppStore {
     this.cleanReport = null;
     this.report = null;
     this.quick = quick;
+    this.progress = { done: 0, total: 0, current: "" };
+    this.running = [];
+    this.startedAt = this.steppedAt = Date.now();
+    activity.reset();
     this.phase = "scanning";
     try {
       this.report = await api.scan(this.mode.modules, quick);

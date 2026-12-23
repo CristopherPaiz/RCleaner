@@ -2,16 +2,22 @@
 
 use crate::context::{CancelToken, path_within};
 use crate::model::EntryFilter;
+use rayon::prelude::*;
 use std::collections::HashMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 use walkdir::WalkDir;
 
 /// Máximo de mensajes de error guardados por operación.
 const MAX_ERRORS: usize = 20;
+
+/// Archivos a los que como mucho se les miran los enlaces duros al medir una
+/// carpeta. Hay que abrirlos uno a uno: en un almacén de pnpm con cientos de
+/// miles tardaría minutos.
+const MAX_LINK_CHECKS: usize = 6000;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 pub struct Stats {
@@ -125,8 +131,20 @@ fn entries(
 /// Enlaces duros de un archivo: (identidad en disco, número de enlaces).
 #[cfg(windows)]
 fn links(path: &Path) -> Option<((u64, u64), u64)> {
-    let h = winapi_util::Handle::from_path_any(path).ok()?;
-    let info = winapi_util::file::information(&h).ok()?;
+    use std::os::windows::fs::OpenOptionsExt;
+    const SHARE_ALL: u32 = 0x7;
+    const BACKUP_SEMANTICS: u32 = 0x0200_0000;
+    const OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    // Sin pedir permiso de lectura (`access_mode(0)`): sólo hacen falta los
+    // atributos, y al abrir para leer el antivirus analiza el archivo entero
+    // (unas 50 veces más lento).
+    let file = fs::OpenOptions::new()
+        .access_mode(0)
+        .share_mode(SHARE_ALL)
+        .custom_flags(BACKUP_SEMANTICS | OPEN_REPARSE_POINT)
+        .open(path)
+        .ok()?;
+    let info = winapi_util::file::information(&file).ok()?;
     Some((
         (info.volume_serial_number(), info.file_index()),
         info.number_of_links(),
@@ -146,17 +164,95 @@ fn frees(path: &Path, len: u64, hardlinks: bool) -> u64 {
     len
 }
 
+/// Cuánto se libera al ir borrando archivos que pueden tener enlaces duros.
+/// Mirarlos todos alarga el borrado más de la mitad: tras los primeros se miran
+/// los grandes y uno de cada [`Self::EVERY`] pequeños, y el resto se estima.
+#[derive(Default)]
+struct Freed {
+    small: u64,
+    checked: u64,
+    freed: u64,
+}
+
+impl Freed {
+    const EXACT: u64 = 1000;
+    const EVERY: u64 = 16;
+    const BIG: u64 = 256 * 1024;
+
+    /// Llamar justo antes de borrar `path`.
+    fn next(&mut self, path: &Path, len: u64) -> u64 {
+        if len >= Self::BIG {
+            return frees(path, len, true);
+        }
+        self.small += 1;
+        if self.small > Self::EXACT && self.small % Self::EVERY != 0 {
+            let share = self.freed as f64 / self.checked.max(1) as f64;
+            return (len as f64 * share).round() as u64;
+        }
+        let bytes = frees(path, len, true);
+        self.checked += len;
+        self.freed += bytes;
+        bytes
+    }
+}
+
+/// Bytes que se liberarían al borrar todos `files` `(tamaño, ruta)`: los que
+/// tienen otro enlace duro fuera de la lista no suman.
+fn freeable(files: &[(u64, PathBuf)], cancel: &CancelToken) -> u64 {
+    let infos: Vec<_> = files
+        .par_iter()
+        .map(|(len, path)| {
+            if cancel.is_cancelled() {
+                return (*len, None);
+            }
+            cancel.set_current(path);
+            (*len, links(path).filter(|(_, n)| *n > 1))
+        })
+        .collect();
+    let mut bytes = 0;
+    // Identidad → (enlaces vistos aquí, enlaces totales, tamaño).
+    let mut linked: HashMap<(u64, u64), (u64, u64, u64)> = HashMap::new();
+    for (len, info) in infos {
+        match info {
+            Some((id, total)) => linked.entry(id).or_insert((0, total, len)).0 += 1,
+            None => bytes += len,
+        }
+    }
+    bytes
+        + linked
+            .values()
+            .filter(|(seen, total, _)| seen >= total)
+            .map(|(_, _, len)| len)
+            .sum::<u64>()
+}
+
+/// Como [`freeable`] mirando como mucho `max` archivos: los más grandes, que
+/// son casi todo el tamaño, y una muestra repartida entre los demás.
+fn estimate_freeable(mut files: Vec<(u64, PathBuf)>, max: usize, cancel: &CancelToken) -> u64 {
+    if files.len() <= max {
+        return freeable(&files, cancel);
+    }
+    files.sort_unstable_by(|a, b| b.cmp(a));
+    let (big, rest) = files.split_at(max / 2);
+    let step = rest.len().div_ceil((max - big.len()).max(1));
+    let sample: Vec<_> = rest.iter().step_by(step).cloned().collect();
+    let total = |f: &[(u64, PathBuf)]| f.iter().map(|(len, _)| *len).sum::<u64>();
+    let share = freeable(&sample, cancel) as f64 / total(&sample).max(1) as f64;
+    freeable(big, cancel) + (total(rest) as f64 * share) as u64
+}
+
 /// Suma los archivos bajo `root` que pasan el filtro. Con `filter.hardlinks`,
-/// los que tienen otro enlace fuera de `root` no suman: borrarlos no libera nada.
+/// los que tienen otro enlace fuera de `root` no suman (borrarlos no libera
+/// nada); si hay muchísimos archivos, esa parte es una estimación.
 pub fn measure_contents(root: &Path, filter: &EntryFilter, cancel: &CancelToken) -> Stats {
     let matcher = Matcher::new(filter);
     let mut stats = Stats::default();
-    // Identidad → (enlaces vistos aquí, enlaces totales, tamaño).
-    let mut linked: HashMap<(u64, u64), (u64, u64, u64)> = HashMap::new();
+    let mut linkable = Vec::new();
     for entry in entries(root, filter).filter_map(Result::ok) {
         if cancel.is_cancelled() {
             break;
         }
+        cancel.look(entry.path());
         if !entry.file_type().is_file() {
             continue;
         }
@@ -166,18 +262,12 @@ pub fn measure_contents(root: &Path, filter: &EntryFilter, cancel: &CancelToken)
         }
         stats.items += 1;
         if filter.hardlinks {
-            if let Some((id, total)) = links(entry.path()).filter(|(_, n)| *n > 1) {
-                linked.entry(id).or_insert((0, total, meta.len())).0 += 1;
-                continue;
-            }
+            linkable.push((meta.len(), entry.into_path()));
+        } else {
+            stats.bytes += meta.len();
         }
-        stats.bytes += meta.len();
     }
-    stats.bytes += linked
-        .values()
-        .filter(|(seen, total, _)| seen >= total)
-        .map(|(_, _, len)| len)
-        .sum::<u64>();
+    stats.bytes += estimate_freeable(linkable, MAX_LINK_CHECKS, cancel);
     stats
 }
 
@@ -260,6 +350,7 @@ pub fn delete_contents(root: &Path, filter: &EntryFilter, cancel: &CancelToken) 
     let matcher = Matcher::new(filter);
     let prune_dirs = filter.names.is_empty();
     let mut stats = DeleteStats::default();
+    let mut freed = Freed::default();
     // Carpetas candidatas a quitar si quedan vacías (en orden de visita).
     let mut dirs = Vec::new();
 
@@ -294,7 +385,11 @@ pub fn delete_contents(root: &Path, filter: &EntryFilter, cancel: &CancelToken) 
                 continue;
             }
             cancel.set_current(path);
-            let bytes = frees(path, meta.len(), filter.hardlinks);
+            let bytes = if filter.hardlinks {
+                freed.next(path, meta.len())
+            } else {
+                meta.len()
+            };
             match remove_file_force(path) {
                 Ok(()) => {
                     stats.freed += bytes;
@@ -517,6 +612,75 @@ mod tests {
         let d = delete_contents(&store, &f, &cancel);
         assert_eq!((d.freed, d.removed), (17, 4));
         assert_eq!(delete_tree(&project, true, &cancel).freed, 100);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn huge_folders_estimate_shared_files_from_a_sample() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let project = dir.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        // Uno grande sin compartir y 400 pequeños, la mitad compartidos.
+        write(&store.join("big"), 50_000);
+        for i in 0..400 {
+            let f = store.join(format!("{i:03}"));
+            write(&f, 100);
+            if i % 2 == 0 {
+                fs::hard_link(&f, project.join(format!("{i:03}"))).unwrap();
+            }
+        }
+        let files: Vec<_> = fs::read_dir(&store)
+            .unwrap()
+            .map(|e| e.unwrap())
+            .map(|e| (e.metadata().unwrap().len(), e.path()))
+            .collect();
+        let cancel = CancelToken::new();
+        let exact = freeable(&files, &cancel);
+        assert_eq!(exact, 50_000 + 200 * 100);
+        let guess = estimate_freeable(files, 101, &cancel);
+        assert!(guess.abs_diff(exact) < exact / 10, "{guess} ≠ {exact}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn deleting_many_shared_files_reports_about_what_it_frees() {
+        let dir = tempfile::tempdir().unwrap();
+        let store = dir.path().join("store");
+        let project = dir.path().join("project");
+        fs::create_dir_all(&project).unwrap();
+        write(&store.join("big"), 300 * 1024);
+        for i in 0..1600 {
+            let f = store.join(format!("{i:04}"));
+            write(&f, 100);
+            if i % 2 == 0 {
+                fs::hard_link(&f, project.join(format!("{i:04}"))).unwrap();
+            }
+        }
+        let f = EntryFilter {
+            hardlinks: true,
+            ..Default::default()
+        };
+        let d = delete_contents(&store, &f, &CancelToken::new());
+        let exact = 300 * 1024 + 800 * 100;
+        assert_eq!(d.removed, 1601);
+        assert!(
+            d.freed.abs_diff(exact) < exact / 50,
+            "{} ≠ {exact}",
+            d.freed
+        );
+        assert_eq!(fs::read_dir(&project).unwrap().count(), 800);
+    }
+
+    #[test]
+    fn measuring_reports_what_it_is_looking_at() {
+        let dir = tempfile::tempdir().unwrap();
+        write(&dir.path().join("a"), 1);
+        write(&dir.path().join("b"), 1);
+        let cancel = CancelToken::new();
+        measure_contents(dir.path(), &EntryFilter::default(), &cancel);
+        assert_eq!(cancel.seen(), 2);
+        assert!(cancel.current().unwrap().starts_with(dir.path()));
     }
 
     #[test]

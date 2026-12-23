@@ -27,6 +27,12 @@ export function formatCount(n: number): string {
   return n.toLocaleString(i18n.lang);
 }
 
+/** Tiempo transcurrido como en un cronómetro: "0:07", "3:20". */
+export function formatElapsed(ms: number): string {
+  const s = Math.max(0, Math.floor(ms / 1000));
+  return `${Math.floor(s / 60)}:${String(s % 60).padStart(2, "0")}`;
+}
+
 /** Icono para un nombre de archivo según su extensión. */
 export function fileIcon(name: string): string {
   const ext = name.includes(".") ? name.split(".").pop()!.toLowerCase() : "";
