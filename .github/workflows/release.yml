@@ -15,6 +15,9 @@ jobs:
   release:
     name: Build installers and publish
     runs-on: windows-latest
+    env:
+      # Pinned: a new CLI must not change what gets published by itself.
+      TAURI_CLI: '@tauri-apps/cli@2.12.4'
     steps:
       - uses: actions/checkout@v4
 
@@ -57,6 +60,19 @@ jobs:
         working-directory: app
         run: npm ci --no-fund --no-audit
 
+      # Nothing gets published if a test fails.
+      - name: Test the interface
+        working-directory: app
+        run: |
+          npx svelte-check --threshold warning
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm test
+          if ($LASTEXITCODE) { exit $LASTEXITCODE }
+          npm run build
+
+      - name: Test the engine and the app
+        run: cargo test --workspace
+
       # With the signing key (repo secrets) the build also signs the installers
       # for the in-app updater; without it the release still works, minus updates.
       - name: Build installers
@@ -68,10 +84,10 @@ jobs:
         run: |
           if ($env:TAURI_SIGNING_PRIVATE_KEY) {
             Set-Content updater.json '{"bundle":{"createUpdaterArtifacts":true}}'
-            npx --yes @tauri-apps/cli@^2 build --config updater.json
+            npx --yes $env:TAURI_CLI build --config updater.json
           } else {
             Write-Warning 'TAURI_SIGNING_PRIVATE_KEY is not set: no auto-update files for this release'
-            npx --yes @tauri-apps/cli@^2 build
+            npx --yes $env:TAURI_CLI build
           }
           if ($LASTEXITCODE) { exit $LASTEXITCODE }
 

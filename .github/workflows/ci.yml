@@ -19,8 +19,10 @@ jobs:
           components: rustfmt, clippy
       - uses: Swatinem/rust-cache@v2
       - run: cargo fmt --all --check
-      - run: cargo clippy --workspace --exclude rcleaner --all-targets -- -D warnings
-      - run: cargo test --workspace --exclude rcleaner
+      # The desktop app embeds app/dist: an empty folder is enough to check it.
+      - run: mkdir app/dist
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
 
   ui:
     name: UI (svelte-check, tests, build)
