@@ -13,6 +13,8 @@ Sections: `Added`, `Changed`, `Fixed`, `Removed`, `Security`.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-22
+
 ### Changed
 
 - While Cleanup analyzes you can see it working: which cleaners are running,
@@ -263,7 +265,8 @@ Sections: `Added`, `Changed`, `Fixed`, `Removed`, `Security`.
 - `#![forbid(unsafe_code)]` in every crate except `crp-platform`, the only one
   that calls the Windows API.
 
-[Unreleased]: https://github.com/CristopherPaiz/RCleaner/compare/v0.1.7...HEAD
+[Unreleased]: https://github.com/CristopherPaiz/RCleaner/compare/v0.1.8...HEAD
+[0.1.8]: https://github.com/CristopherPaiz/RCleaner/compare/v0.1.7...v0.1.8
 [0.1.7]: https://github.com/CristopherPaiz/RCleaner/compare/v0.1.6...v0.1.7
 [0.1.6]: https://github.com/CristopherPaiz/RCleaner/compare/v0.1.5...v0.1.6
 [0.1.5]: https://github.com/CristopherPaiz/RCleaner/compare/v0.1.4...v0.1.5
