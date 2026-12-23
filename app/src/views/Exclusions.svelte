@@ -3,7 +3,9 @@
   import { onMount } from "svelte";
   import { app } from "../lib/app.svelte";
   import { api, type ExclusionSize } from "../lib/api";
-  import { formatBytes, formatCount, splitBytes, splitPath } from "../lib/format";
+  import { formatBytes, formatCount, splitPath } from "../lib/format";
+  import { slide } from "../lib/motion";
+  import Amount from "../components/Amount.svelte";
   import { t, tn } from "../lib/i18n.svelte";
   import { menu } from "../lib/menu.svelte";
   import { copyText } from "../lib/activity.svelte";
@@ -14,7 +16,6 @@
 
   const list = $derived(app.settings.exclusions);
   const total = $derived([...sizes.values()].filter((s) => list.includes(s.path)).reduce((n, s) => n + s.bytes, 0));
-  const big = $derived(splitBytes(total));
   const max = $derived(Math.max(1, ...[...sizes.values()].map((s) => s.bytes)));
   const sorted = $derived(
     [...list].sort((a, b) => (sizes.get(b)?.bytes ?? -1) - (sizes.get(a)?.bytes ?? -1)),
@@ -67,7 +68,7 @@
 
   {#if list.length > 0}
     <div class="sum">
-      <span class="hero-num num">{big[0]}<span class="unit">{big[1]}</span></span>
+      <span class="hero-num"><Amount bytes={total} /></span>
       <span class="faint">{measuring ? t("ui.excl.measuring") : tn("ui.excl.count", list.length)}</span>
     </div>
   {/if}
@@ -76,7 +77,7 @@
     {#each sorted as p (p)}
       {@const s = sizes.get(p)}
       {@const [dir, name] = splitPath(p)}
-      <div class="row" role="listitem" oncontextmenu={(e) => rowMenu(e, p)}>
+      <div class="row" role="listitem" oncontextmenu={(e) => rowMenu(e, p)} transition:slide>
         <span class="ic"><Icon name="shield" size={18} /></span>
         <span class="main">
           <span class="ellipsis name">{name || p}</span>
@@ -110,14 +111,13 @@
 </div>
 
 <style>
-  .page { flex: 1; min-height: 0; overflow: auto; padding: 4px 32px 32px; display: flex; flex-direction: column; gap: 18px; max-width: 900px; width: 100%; margin: 0 auto; }
+  .page { flex: 1; min-height: 0; overflow: auto; padding: 4px var(--narrow) 32px; display: flex; flex-direction: column; gap: 18px; }
   .page > * { flex-shrink: 0; }
   .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
   .head h1 { font-size: 28px; margin-bottom: 4px; }
   .acts { display: flex; gap: 8px; }
   .sum { display: flex; align-items: baseline; gap: 12px; }
   .hero-num { font-size: 34px; font-weight: 700; font-family: var(--font-display); color: var(--excl); }
-  .unit { font-size: 16px; margin-left: 4px; color: var(--text-2); }
   .group { display: flex; flex-direction: column; border: 1px solid var(--line); border-radius: var(--radius); overflow: hidden; background: var(--raise); }
   .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) minmax(60px, 140px) 110px auto; align-items: center; gap: 12px; padding: 10px 14px; border-top: 1px solid var(--line); }
   .row:first-child { border-top: 0; }
@@ -128,11 +128,11 @@
   .path { direction: rtl; text-align: left; }
   .path > bdi { direction: ltr; unicode-bidi: isolate; }
   .share { height: 6px; border-radius: 3px; background: var(--line); overflow: hidden; }
-  .share > span { display: block; height: 100%; background: color-mix(in srgb, var(--excl) 70%, transparent); border-radius: 3px; }
+  .share > span { display: block; height: 100%; background: color-mix(in srgb, var(--excl) 70%, transparent); border-radius: 3px; transition: width 0.4s var(--ease); }
   .size { display: flex; flex-direction: column; align-items: flex-end; }
   .warn { color: var(--warn); }
   .row-acts { display: flex; gap: 2px; opacity: 0.6; }
-  .row:hover .row-acts { opacity: 1; }
+  .row:hover .row-acts, .row:focus-within .row-acts { opacity: 1; }
   .empty { display: flex; flex-direction: column; align-items: center; gap: 6px; padding: 36px 16px; color: var(--text-2); text-align: center; }
   .note { margin-top: -6px; }
   @media (max-width: 760px) {

@@ -4,7 +4,7 @@
 //! Recorre las carpetas de proyectos del contexto (`ScanContext::dev_roots`),
 //! no entra en los artefactos encontrados ni en `.git`, y mide en paralelo.
 
-use crp_core::fsutil::measure_path;
+use crp_core::fsutil::measure_tree;
 use crp_core::{
     Action, Category, CleanerModule, Error, Finding, ModuleMeta, Result, Risk, ScanContext, t, tn,
 };
@@ -116,7 +116,10 @@ fn find_artifacts(root: &Path, ctx: &ScanContext) -> Vec<(PathBuf, Kind)> {
             continue;
         }
         if let Some(kind) = classify(path) {
-            found.push((path.to_path_buf(), kind));
+            // Con una exclusión dentro no se ofrece: se borra entero o nada.
+            if !ctx.contains_exclusion(path) {
+                found.push((path.to_path_buf(), kind));
+            }
             it.skip_current_dir();
             continue;
         }
@@ -127,6 +130,22 @@ fn find_artifacts(root: &Path, ctx: &ScanContext) -> Vec<(PathBuf, Kind)> {
         }
     }
     found
+}
+
+/// ¿Sus archivos son enlaces duros a un almacén global? (pnpm, Bun y uv).
+/// Borrarlos no libera lo que siga en el almacén.
+fn is_hardlinked(path: &Path, kind: Kind) -> bool {
+    match kind {
+        Kind::NodeModules => {
+            path.join(".pnpm").is_dir()
+                || path
+                    .parent()
+                    .is_some_and(|p| has_any(p, &["bun.lock", "bun.lockb"]))
+        }
+        Kind::Venv => std::fs::read_to_string(path.join("pyvenv.cfg"))
+            .is_ok_and(|c| c.lines().any(|l| l.trim_start().starts_with("uv"))),
+        _ => false,
+    }
 }
 
 /// Días desde la última modificación del manifiesto del proyecto (o de la carpeta).
@@ -182,7 +201,10 @@ impl Projects {
             selected: risk == Risk::Safe,
             age_days,
             warning: None,
-            action: Action::DeletePaths { paths },
+            action: Action::DeletePaths {
+                paths,
+                hardlinks: false,
+            },
         }
     }
 }
@@ -211,7 +233,7 @@ impl CleanerModule for Projects {
         let measured: Vec<_> = artifacts
             .into_par_iter()
             .map(|(path, kind)| {
-                let stats = measure_path(&path, &ctx.cancel);
+                let stats = measure_tree(&path, is_hardlinked(&path, kind), &ctx.cancel);
                 (path, kind, stats)
             })
             .filter(|(_, _, s)| s.items > 0)
@@ -250,7 +272,8 @@ impl CleanerModule for Projects {
                 .map(|n| n.to_string_lossy().into_owned())
                 .unwrap_or_default();
             let days = idle_days(&project, kind);
-            findings.push(self.finding(
+            let linked = is_hardlinked(&path, kind);
+            let mut finding = self.finding(
                 path.to_string_lossy().to_lowercase(),
                 format!("{dir_name} · {project_name}"),
                 path.display().to_string(),
@@ -259,7 +282,11 @@ impl CleanerModule for Projects {
                 stats.items,
                 kind.risk(),
                 days,
-            ));
+            );
+            if let Action::DeletePaths { hardlinks, .. } = &mut finding.action {
+                *hardlinks = linked;
+            }
+            findings.push(finding);
         }
         findings.sort_by_key(|f| std::cmp::Reverse(f.bytes));
         Ok(findings)
@@ -301,5 +328,34 @@ mod tests {
             .find(|f| f.id.ends_with("python-caches"))
             .unwrap();
         assert!(py.selected);
+    }
+
+    #[test]
+    fn artifacts_with_an_exclusion_inside_are_not_offered() {
+        let dir = tempfile::tempdir().unwrap();
+        for p in ["web", "otra"] {
+            let proj = dir.path().join(p);
+            fs::create_dir_all(proj.join(r"node_modules\dep")).unwrap();
+            fs::write(proj.join("package.json"), "{}").unwrap();
+            fs::write(proj.join(r"node_modules\dep\index.js"), "x").unwrap();
+        }
+        let mut ctx = ScanContext::new(Env::sandbox(dir.path()), false)
+            .with_dev_roots(vec![dir.path().to_path_buf()]);
+        ctx.exclusions = vec![dir.path().join(r"web\node_modules\dep")];
+        let findings = Projects::new().scan(&ctx).unwrap();
+        assert_eq!(findings.len(), 1);
+        assert!(findings[0].label.ends_with("otra"));
+    }
+
+    #[test]
+    fn nested_project_folders_do_not_repeat_findings() {
+        let dir = tempfile::tempdir().unwrap();
+        let proj = dir.path().join(r"Progra\web");
+        fs::create_dir_all(proj.join("node_modules")).unwrap();
+        fs::write(proj.join("package.json"), "{}").unwrap();
+        fs::write(proj.join(r"node_modules\x.js"), "x").unwrap();
+        let ctx = ScanContext::new(Env::sandbox(dir.path()), false)
+            .with_dev_roots(vec![dir.path().to_path_buf(), dir.path().join("Progra")]);
+        assert_eq!(Projects::new().scan(&ctx).unwrap().len(), 1);
     }
 }

@@ -70,6 +70,8 @@ export interface CleanReport {
 export interface SystemInfo {
   is_admin: boolean;
   home: string;
+  /** Unidad de Windows ("C:"). */
+  system_drive: string;
   dev_roots: string[];
   auto_dev_roots: string[];
   config_dir: string;
@@ -115,7 +117,7 @@ export interface StartupApp {
   file: string | null;
   missing: boolean;
   scope: "user" | "machine";
-  source: "run" | "run32" | "folder";
+  source: "run" | "run32" | "folder" | "store";
   enabled: boolean;
 }
 
@@ -312,6 +314,8 @@ export type Link = "repo" | "issues" | "new_issue" | "releases" | "license" | "c
 
 export const api = {
   systemInfo: () => invoke<SystemInfo>("system_info"),
+  /** Aviso pendiente del arranque (p. ej. ajustes dañados). Sólo se da una vez. */
+  startupNotice: () => invoke<string | null>("startup_notice"),
   drives: () => invoke<Drive[]>("drives"),
   history: () => invoke<HistoryEntry[]>("history"),
   deletions: (limit?: number) => invoke<DeletionRecord[]>("deletions", { limit }),
@@ -331,7 +335,8 @@ export const api = {
     listen<DeleteProgress>("crp://delete", (e) => cb(e.payload)),
 
   modes: () => invoke<ModeList>("list_modes"),
-  saveMode: (mode: Mode) => invoke<void>("save_mode", { mode }),
+  /** `editing` = id del modo que se edita; `null` si es nuevo (nunca pisa otro). */
+  saveMode: (mode: Mode, editing: string | null) => invoke<void>("save_mode", { mode, editing }),
   deleteMode: (id: string) => invoke<void>("delete_mode", { id }),
   modules: () => invoke<ModuleMeta[]>("list_modules"),
 
@@ -339,7 +344,8 @@ export const api = {
   saveSettings: (settings: Settings) => invoke<void>("save_settings", { settings }),
   pickFolder: () => invoke<string | null>("pick_folder"),
 
-  scan: (selectors: string[]) => invoke<ScanReport>("scan", { selectors }),
+  /** `quick`: sin lo que tarda minutos (DISM), para el análisis que la app hace sola. */
+  scan: (selectors: string[], quick = false) => invoke<ScanReport>("scan", { selectors, quick }),
   /** El backend sólo acepta ids del último escaneo: la UI nunca envía rutas. */
   clean: (findingIds: string[], dryRun: boolean, modeName: string | null) =>
     invoke<CleanReport>("clean", { findingIds, dryRun, modeName }),

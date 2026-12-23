@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from "vitest";
-import { fileIcon, formatBytes, splitPath } from "./format";
+import { fileIcon, formatBytes, splitBytes, splitPath } from "./format";
 import { i18n } from "./i18n.svelte";
 
 const lang = i18n.lang;
@@ -35,5 +35,14 @@ describe("rutas y tipos", () => {
     expect(fileIcon("foto.jpeg")).toBe("image");
     expect(fileIcon("disco.iso")).toBe("archive");
     expect(fileIcon("sin-extension")).toBe("file");
+  });
+});
+
+describe("cifras que cuentan", () => {
+  it("usa la unidad del valor final mientras cuenta", () => {
+    const gb = 1024 ** 3;
+    expect(splitBytes(0, 3 * gb)[1]).toBe("GB");
+    expect(splitBytes(1.5 * gb, 3 * gb)).toEqual([(1.5).toLocaleString(i18n.lang), "GB"]);
+    expect(splitBytes(3 * gb)).toEqual(["3", "GB"]);
   });
 });

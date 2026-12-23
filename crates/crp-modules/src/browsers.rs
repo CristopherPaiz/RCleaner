@@ -6,7 +6,10 @@ use crp_core::rules::glob_under;
 use crp_core::{Category, Engine, ModuleMeta, PathRuleModule, Risk, Target, t, tf};
 use std::path::{Path, PathBuf};
 
-/// Navegadores basados en Chromium: (id, nombre, carpeta bajo %LOCALAPPDATA%, ejecutable).
+/// Navegadores basados en Chromium: (id, nombre, carpeta, ejecutable).
+///
+/// La carpeta se busca en `%LOCALAPPDATA%` y en `%APPDATA%`: Opera guarda la
+/// caché en la primera y el perfil (cookies, historial) en la segunda.
 const CHROMIUM: &[(&str, &str, &str, &str)] = &[
     (
         "browser.chrome",
@@ -94,7 +97,13 @@ pub fn register(e: &mut Engine) {
                 .named(name)
                 .describe(t("module.browser.chromium.desc"))
                 .closes(&[exe]),
-            move |ctx| chromium_targets(name, &ctx.env.local_app_data.join(rel), ctx.privacy),
+            move |ctx| {
+                let bases = [
+                    ctx.env.local_app_data.join(rel),
+                    ctx.env.roaming_app_data.join(rel),
+                ];
+                chromium_targets(name, &bases, ctx.privacy)
+            },
         ));
     }
 
@@ -149,12 +158,16 @@ fn cookies_target(name: &str, paths: Vec<PathBuf>) -> Target {
         .detail(t("module.browser.privacy.cookies_detail"))
 }
 
-fn chromium_targets(name: &str, user_data: &Path, privacy: bool) -> Vec<Target> {
-    if !user_data.is_dir() {
+fn chromium_targets(name: &str, bases: &[PathBuf], privacy: bool) -> Vec<Target> {
+    let bases: Vec<&PathBuf> = bases.iter().filter(|b| b.is_dir()).collect();
+    if bases.is_empty() {
         return Vec::new();
     }
-    let profiles = chromium_profiles(user_data);
-    let mut cache: Vec<PathBuf> = BASE_CACHES.iter().map(|c| user_data.join(c)).collect();
+    let profiles: Vec<PathBuf> = bases.iter().flat_map(|b| chromium_profiles(b)).collect();
+    let mut cache: Vec<PathBuf> = bases
+        .iter()
+        .flat_map(|b| BASE_CACHES.iter().map(move |c| b.join(c)))
+        .collect();
     cache.extend(
         profiles
             .iter()
@@ -210,7 +223,7 @@ mod tests {
             fs::write(prof.join(f), b"x").unwrap();
         }
         let keys = |privacy| {
-            chromium_targets("X", ud, privacy)
+            chromium_targets("X", &[ud.to_path_buf()], privacy)
                 .into_iter()
                 .map(|t| t.key.clone())
                 .collect::<Vec<_>>()
@@ -220,7 +233,7 @@ mod tests {
             keys(true),
             ["cache", "service_workers", "cookies", "history"]
         );
-        for t in chromium_targets("X", ud, true) {
+        for t in chromium_targets("X", &[ud.to_path_buf()], true) {
             for r in &t.roots {
                 let n = r.file_name().unwrap().to_string_lossy();
                 assert!(
@@ -229,5 +242,39 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn opera_profile_lives_in_roaming() {
+        let d = tempfile::tempdir().unwrap();
+        let env = crp_core::Env::sandbox(d.path());
+        let rel = r"Opera Software\Opera Stable";
+        let profile = env.roaming_app_data.join(rel);
+        fs::create_dir_all(profile.join("Network")).unwrap();
+        fs::write(profile.join("History"), b"xx").unwrap();
+        fs::write(profile.join(r"Network\Cookies"), b"x").unwrap();
+        let cache = env.local_app_data.join(rel).join("Cache");
+        fs::create_dir_all(&cache).unwrap();
+        fs::write(cache.join("f"), b"xxx").unwrap();
+
+        let mut e = Engine::new();
+        register(&mut e);
+        let mut ctx = crp_core::ScanContext::new(env, false);
+        ctx.privacy = true;
+        let r = e.scan(&["browser.opera".into()], &ctx, &crp_core::NoProgress);
+        let mut got: Vec<_> = r
+            .findings
+            .iter()
+            .map(|f| (f.id.as_str(), f.bytes))
+            .collect();
+        got.sort();
+        assert_eq!(
+            got,
+            [
+                ("browser.opera:cache", 3),
+                ("browser.opera:cookies", 1),
+                ("browser.opera:history", 2)
+            ]
+        );
     }
 }

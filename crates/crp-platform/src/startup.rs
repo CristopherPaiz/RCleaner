@@ -27,12 +27,17 @@ pub enum Source {
     Run32,
     /// Acceso directo en una carpeta Inicio.
     Folder,
+    /// App de la Microsoft Store (tarea de inicio de su paquete).
+    Store,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct StartupEntry {
-    /// Nombre del valor del registro o del archivo de la carpeta.
+    /// Nombre del valor del registro o del archivo de la carpeta. En las apps
+    /// de la Store, `<paquete>\<tarea>`.
     pub name: String,
+    /// Nombre para mostrar, si es distinto (apps de la Store).
+    pub display: Option<String>,
     /// Lo que ejecuta Windows (para la carpeta, la ruta del acceso directo).
     pub command: String,
     /// Ejecutable (o acceso directo), para el icono y para abrir su carpeta.
@@ -96,6 +101,26 @@ pub fn approved(data: Option<&[u8]>) -> bool {
     data.and_then(|d| d.first()).is_none_or(|b| b & 1 == 0)
 }
 
+/// ¿Arranca una app de la Store con ese `State`? (`StartupTaskState`: 2 =
+/// activada, 4 = activada por la organización). `None` = no es una tarea que
+/// se pueda mostrar.
+pub fn store_enabled(state: u32) -> Option<bool> {
+    match state {
+        0 | 1 | 3 => Some(false),
+        2 | 4 => Some(true),
+        _ => None,
+    }
+}
+
+/// Nombre legible de un paquete cuando Windows no da otro
+/// (`Microsoft.WindowsTerminal_8wekyb3d8bbwe` → `WindowsTerminal`).
+pub fn package_label(family: &str) -> &str {
+    let name = family.split('_').next().unwrap_or(family);
+    name.rsplit('.')
+        .find(|s| !s.is_empty() && !s.chars().all(|c| c.is_ascii_digit()))
+        .unwrap_or(name)
+}
+
 /// Valor de `StartupApproved` para habilitar/deshabilitar (como el
 /// Administrador de tareas: 12 bytes; al deshabilitar, la fecha).
 pub fn approved_value(enabled: bool, filetime: u64) -> Vec<u8> {
@@ -126,6 +151,8 @@ mod imp {
             Source::Run => "Run",
             Source::Run32 => "Run32",
             Source::Folder => "StartupFolder",
+            // Las de la Store no usan `StartupApproved`.
+            Source::Store => "",
         };
         format!(r"{APPROVED}\{sub}")
     }
@@ -168,6 +195,7 @@ mod imp {
                     enabled: is_enabled(scope, source, &name),
                     file: command_exe(&command),
                     name,
+                    display: None,
                     command,
                     scope,
                     source,
@@ -189,15 +217,130 @@ mod imp {
                     command: e.path().to_string_lossy().into_owned(),
                     file: Some(e.path()),
                     name,
+                    display: None,
                     scope,
                     source: Source::Folder,
+                });
+            }
+        }
+        out.extend(store_apps());
+        out
+    }
+
+    const APP_MODEL: &str =
+        r"Software\Classes\Local Settings\Software\Microsoft\Windows\CurrentVersion\AppModel";
+
+    /// Apps de la Store con tarea de inicio (lo que enseña Configuración ›
+    /// Aplicaciones › Inicio).
+    fn store_apps() -> Vec<StartupEntry> {
+        let user = RegKey::predef(HKEY_CURRENT_USER);
+        let Ok(root) = user.open_subkey_with_flags(format!(r"{APP_MODEL}\SystemAppData"), KEY_READ)
+        else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for family in root.enum_keys().flatten() {
+            let Ok(package) = root.open_subkey_with_flags(&family, KEY_READ) else {
+                continue;
+            };
+            for task in package.enum_keys().flatten() {
+                let enabled = package
+                    .open_subkey_with_flags(&task, KEY_READ)
+                    .and_then(|k| k.get_value::<u32, _>("State"))
+                    .ok()
+                    .and_then(store_enabled);
+                let Some(enabled) = enabled else { continue };
+                // Restos de apps ya desinstaladas: sin paquete no arrancan.
+                let Some(display) = package_name(&user, &family) else {
+                    continue;
+                };
+                out.push(StartupEntry {
+                    name: format!(r"{family}\{task}"),
+                    display: Some(display),
+                    command: family.clone(),
+                    file: None,
+                    scope: Scope::User,
+                    source: Source::Store,
+                    enabled,
                 });
             }
         }
         out
     }
 
+    /// Nombre de un paquete instalado (`None` si no lo está).
+    fn package_name(user: &RegKey, family: &str) -> Option<String> {
+        let (name, publisher) = family.rsplit_once('_')?;
+        let packages = user
+            .open_subkey_with_flags(format!(r"{APP_MODEL}\Repository\Packages"), KEY_READ)
+            .ok()?;
+        // Nombre completo: `<nombre>_<versión>_<arquitectura>__<editor>`.
+        let (start, end) = (format!("{name}_"), format!("_{publisher}"));
+        let full = packages
+            .enum_keys()
+            .flatten()
+            .find(|k| k.starts_with(&start) && k.ends_with(&end))?;
+        let raw: String = packages
+            .open_subkey_with_flags(&full, KEY_READ)
+            .and_then(|k| k.get_value("DisplayName"))
+            .unwrap_or_default();
+        let resolved = match raw.strip_prefix("ms-resource:") {
+            Some(res) if res.starts_with("//") => indirect(&format!("@{{{full}?{raw}}}")),
+            Some(res) => indirect(&format!(
+                "@{{{full}?ms-resource://{name}/{}}}",
+                if res.starts_with('/') {
+                    res.trim_start_matches('/').to_owned()
+                } else {
+                    format!("Resources/{res}")
+                }
+            )),
+            None => Some(raw),
+        };
+        Some(
+            resolved
+                .filter(|r| !r.trim().is_empty())
+                .unwrap_or_else(|| package_label(family).to_owned()),
+        )
+    }
+
+    /// Texto de un recurso de un paquete (`@{paquete?ms-resource://…}`).
+    fn indirect(source: &str) -> Option<String> {
+        use windows_sys::Win32::UI::Shell::SHLoadIndirectString;
+        let source = crate::wide(source);
+        let mut buf = [0u16; 512];
+        // SAFETY: `source` termina en nulo y `buf` se pasa con su tamaño real.
+        let hr = unsafe {
+            SHLoadIndirectString(
+                source.as_ptr(),
+                buf.as_mut_ptr(),
+                buf.len() as u32,
+                std::ptr::null_mut(),
+            )
+        };
+        (hr >= 0).then(|| crate::from_wide(&buf))
+    }
+
+    /// Lo mismo que el interruptor de Configuración: 2 = activada, 1 =
+    /// desactivada por el usuario. Lo que fija la organización no se cambia.
+    fn set_store(name: &str, enabled: bool) -> io::Result<()> {
+        let key = RegKey::predef(HKEY_CURRENT_USER).open_subkey_with_flags(
+            format!(r"{APP_MODEL}\SystemAppData\{name}"),
+            KEY_READ | KEY_SET_VALUE,
+        )?;
+        let state: u32 = key.get_value("State")?;
+        if !matches!(state, 0..=2) {
+            return Err(io::ErrorKind::PermissionDenied.into());
+        }
+        if enabled {
+            key.set_value("UserEnabledStartupOnce", &1u32)?;
+        }
+        key.set_value("State", &if enabled { 2u32 } else { 1u32 })
+    }
+
     pub fn set_enabled(scope: Scope, source: Source, name: &str, enabled: bool) -> io::Result<()> {
+        if source == Source::Store {
+            return set_store(name, enabled);
+        }
         let (key, _) = hive(scope).create_subkey_with_flags(approved_key(source), KEY_SET_VALUE)?;
         let now = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
@@ -249,6 +392,19 @@ mod tests {
             Some(PathBuf::from(r"C:\Tools\x.EXE"))
         );
         assert_eq!(command_exe("  "), None);
+    }
+
+    #[test]
+    fn store_apps_state_and_names() {
+        assert_eq!(store_enabled(2), Some(true));
+        assert_eq!(store_enabled(0), Some(false));
+        assert_eq!(store_enabled(1), Some(false));
+        assert_eq!(store_enabled(9), None);
+        assert_eq!(
+            package_label("Microsoft.WindowsTerminal_8wekyb3d8bbwe"),
+            "WindowsTerminal"
+        );
+        assert_eq!(package_label("Claude_pzs8sxrjxfjjc"), "Claude");
     }
 
     #[test]

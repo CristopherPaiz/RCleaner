@@ -6,6 +6,8 @@
   import { CATEGORY_ORDER, MODE_ICONS, categoryLabel, riskLabel, slugify } from "../lib/format";
   import { t, tn } from "../lib/i18n.svelte";
   import { compact, resolve } from "../lib/selectors";
+  import { trap } from "../lib/dialog";
+  import { fade, pop } from "../lib/motion";
   import Icon from "./Icon.svelte";
 
   interface Props {
@@ -63,8 +65,10 @@
   }
 </script>
 
-<div class="backdrop" role="presentation">
-  <div class="dialog" role="dialog" aria-modal="true" aria-label={t("ui.mode_editor.aria")}>
+<svelte:window onkeydown={(e) => e.key === "Escape" && !e.defaultPrevented && !saving && oncancel()} />
+
+<div class="backdrop" role="presentation" transition:fade={{ duration: 140 }}>
+  <div class="dialog" role="dialog" aria-modal="true" aria-label={t("ui.mode_editor.aria")} tabindex="-1" use:trap transition:pop>
     <h2>{t(isEdit ? "ui.mode_editor.edit" : "ui.mode_editor.new")}</h2>
 
     <div class="fields">
@@ -140,9 +144,10 @@
   input:not([type]) { font: inherit; color: var(--text); background: var(--bg); border: 1px solid var(--line-2); border-radius: 9px; padding: 8px 11px; outline: 0; }
   input:not([type]):focus { border-color: color-mix(in srgb, var(--a) 70%, transparent); }
   .small { font-size: 12px; }
-  .icons { display: flex; gap: 6px; margin-top: 6px; }
-  .ic { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text-3); cursor: pointer; }
+  .icons { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
+  .ic { width: 38px; height: 38px; display: grid; place-items: center; border-radius: 10px; border: 1px solid var(--line); background: var(--bg); color: var(--text-3); cursor: pointer; transition: color 0.12s, transform 0.12s var(--ease); }
   .ic:hover { color: var(--text); }
+  .ic:active { transform: scale(0.92); }
   .ic.on { border-color: transparent; color: #fff; background: linear-gradient(145deg, var(--a), var(--b)); }
   .modules { overflow: auto; display: grid; grid-template-columns: 1fr 1fr; gap: 10px 18px; padding-right: 4px; }
   section { padding: 4px 0; }
@@ -158,4 +163,12 @@
   .error { color: var(--bad); margin: 10px 0 0; font-size: 13px; }
   .buttons { display: flex; align-items: center; justify-content: flex-end; gap: 8px; margin-top: 18px; }
   .buttons .faint { margin-right: auto; }
+  /* Ventana baja o estrecha: el diálogo entero hace scroll, no sólo la lista. */
+  @media (max-width: 640px) { .fields, .modules { grid-template-columns: 1fr; } }
+  @media (max-height: 640px), (max-width: 640px) {
+    .dialog { overflow: auto; }
+    .dialog > * { flex-shrink: 0; }
+    .modules { overflow: visible; }
+    .buttons { position: sticky; bottom: -18px; margin: 14px -4px -18px; padding: 12px 4px 18px; background: var(--raise); }
+  }
 </style>

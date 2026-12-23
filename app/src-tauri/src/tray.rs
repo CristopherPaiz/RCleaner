@@ -7,12 +7,15 @@
 
 use crate::state::{AppState, lock};
 use crp_core::t;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::Duration;
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
-use tauri::{AppHandle, Manager, WebviewWindowBuilder, Window, WindowEvent, Wry};
-use tauri_plugin_window_state::{AppHandleExt, StateFlags};
+use tauri::window::Color;
+use tauri::{
+    AppHandle, Manager, Theme, WebviewWindow, WebviewWindowBuilder, Window, WindowEvent, Wry,
+};
+use tauri_plugin_dialog::{DialogExt, MessageDialogButtons, MessageDialogKind};
 
 const TRAY_ID: &str = "rcleaner";
 const MAIN: &str = "main";
@@ -38,7 +41,7 @@ pub fn create(app: &AppHandle) -> tauri::Result<()> {
         .on_menu_event(|app, e| match e.id.as_ref() {
             "open" => show(app),
             "check" => crate::background::check_now(app.clone()),
-            "quit" => app.exit(0),
+            "quit" => quit(app),
             _ => {}
         })
         .on_tray_icon_event(|tray, e| {
@@ -83,19 +86,105 @@ pub fn show(app: &AppHandle) {
     let Some(cfg) = app.config().app.windows.iter().find(|w| w.label == MAIN) else {
         return;
     };
-    match WebviewWindowBuilder::from_config(app, cfg).and_then(|b| b.build()) {
+    let theme = lock(&app.state::<AppState>().settings).theme.clone();
+    // Oculta hasta colocarla: así no se la ve saltar de sitio.
+    match WebviewWindowBuilder::from_config(app, cfg).and_then(|b| {
+        b.visible(false)
+            .theme(window_theme(theme.as_deref()))
+            .build()
+    }) {
         Ok(w) => {
-            fit_to_screen(&w);
+            paint(&w);
+            center(&w, cfg.width, cfg.height);
+            let _ = w.show();
             let _ = w.set_focus();
         }
         Err(e) => eprintln!("no se pudo abrir la ventana: {e}"),
     }
 }
 
-/// Mete la ventana en el área visible del monitor (sin la barra de tareas).
-/// El tamaño por defecto o el que se guardó puede no caber en una pantalla
-/// pequeña, y entonces los botones de abajo quedan ocultos.
-fn fit_to_screen(w: &tauri::WebviewWindow) {
+/// Tema elegido en Ajustes (`None` = el de Windows).
+fn window_theme(theme: Option<&str>) -> Option<Theme> {
+    match theme {
+        Some("light") => Some(Theme::Light),
+        Some("dark") => Some(Theme::Dark),
+        _ => None,
+    }
+}
+
+/// Fondo de la ventana del color del tema (`--bg` en app.css): sin un destello
+/// negro al abrir o agrandar con el tema claro.
+fn paint(w: &WebviewWindow) {
+    let color = match w.theme() {
+        Ok(Theme::Light) => Color(0xf5, 0xf6, 0xf8, 0xff),
+        _ => Color(0x0b, 0x0c, 0x10, 0xff),
+    };
+    let _ = w.set_background_color(Some(color));
+}
+
+/// Aplica a la ventana abierta un cambio de tema en Ajustes.
+pub fn apply_theme(app: &AppHandle, theme: Option<&str>) {
+    if let Some(w) = app.get_webview_window(MAIN) {
+        let _ = w.set_theme(window_theme(theme));
+        paint(&w);
+    }
+}
+
+/// Parte del área visible que ocupa como mucho la ventana al abrirse.
+const MAX_SHARE: f64 = 0.92;
+
+/// Coloca la ventana recién creada: siempre en el centro y con el tamaño de
+/// diseño, o menos si no cabe. No se recuerda dónde estaba la última vez.
+fn center(w: &WebviewWindow, width: f64, height: f64) {
+    // El monitor donde está el ratón: es donde el usuario acaba de abrirla.
+    let monitor = w
+        .cursor_position()
+        .ok()
+        .and_then(|p| w.monitor_from_point(p.x, p.y).ok().flatten())
+        .or_else(|| w.primary_monitor().ok().flatten());
+    let Some(m) = monitor else {
+        let _ = w.center();
+        return;
+    };
+    let area = m.work_area();
+    let (x, y, width, height) = centered(
+        (width * m.scale_factor(), height * m.scale_factor()),
+        (
+            area.position.x,
+            area.position.y,
+            area.size.width as i32,
+            area.size.height as i32,
+        ),
+    );
+    // Primero la posición: al cambiar de monitor cambia la escala.
+    let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+    let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
+    // Y otra vez sin contar el borde invisible, que la dejaba desviada.
+    let (left, top) = frame(w);
+    let _ = w.set_position(tauri::PhysicalPosition::new(x - left, y - top));
+}
+
+/// Borde invisible `(izquierda, arriba)` que Windows añade alrededor de la
+/// ventana para poder cambiarle el tamaño.
+fn frame(w: &WebviewWindow) -> (i32, i32) {
+    match (w.outer_position(), w.inner_position()) {
+        (Ok(outer), Ok(inner)) => (inner.x - outer.x, inner.y - outer.y),
+        _ => (0, 0),
+    }
+}
+
+/// Rectángulo `(x, y, ancho, alto)` centrado en `area` y sin pasar de
+/// [`MAX_SHARE`].
+fn centered(size: (f64, f64), area: (i32, i32, i32, i32)) -> (i32, i32, i32, i32) {
+    let (ax, ay, aw, ah) = area;
+    let width = size.0.min(f64::from(aw) * MAX_SHARE).round() as i32;
+    let height = size.1.min(f64::from(ah) * MAX_SHARE).round() as i32;
+    (ax + (aw - width) / 2, ay + (ah - height) / 2, width, height)
+}
+
+/// Mete la ventana en el área visible del monitor (sin la barra de tareas): si
+/// cambió la resolución o se quitó un monitor pudo quedar fuera.
+fn fit_to_screen(w: &WebviewWindow) {
     if w.is_maximized().unwrap_or(false) {
         return;
     }
@@ -104,7 +193,8 @@ fn fit_to_screen(w: &tauri::WebviewWindow) {
         .ok()
         .flatten()
         .or_else(|| w.primary_monitor().ok().flatten());
-    let (Some(m), Ok(pos), Ok(size)) = (monitor, w.outer_position(), w.outer_size()) else {
+    // Lo que se ve, sin el borde invisible: es lo que cambia `set_size`.
+    let (Some(m), Ok(pos), Ok(size)) = (monitor, w.inner_position(), w.inner_size()) else {
         return;
     };
     let (x, y, width, height) = fit(
@@ -120,7 +210,8 @@ fn fit_to_screen(w: &tauri::WebviewWindow) {
         let _ = w.set_size(tauri::PhysicalSize::new(width as u32, height as u32));
     }
     if (x, y) != (pos.x, pos.y) {
-        let _ = w.set_position(tauri::PhysicalPosition::new(x, y));
+        let (left, top) = frame(w);
+        let _ = w.set_position(tauri::PhysicalPosition::new(x - left, y - top));
     }
 }
 
@@ -146,8 +237,6 @@ pub fn hide(app: &AppHandle) {
         return;
     }
     state.to_tray.store(true, Ordering::SeqCst);
-    // Guardar tamaño y posición antes de destruirla (se restauran al volver).
-    let _ = app.save_window_state(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED);
     let _ = w.destroy();
 }
 
@@ -177,9 +266,57 @@ pub fn on_window_event(window: &Window, event: &WindowEvent) {
                 let _ = app.run_on_main_thread(move || hide(&handle));
             }
         }
+        // Cerrar a mitad de un borrado lo dejaría a medias: preguntar.
+        WindowEvent::CloseRequested { api, .. } if app.state::<AppState>().is_deleting() => {
+            api.prevent_close();
+            quit(&app);
+        }
+        // Windows cambió entre claro y oscuro.
+        WindowEvent::ThemeChanged(_) => {
+            if let Some(w) = app.get_webview_window(MAIN) {
+                paint(&w);
+            }
+        }
         WindowEvent::Destroyed => release(&app),
         _ => {}
     }
+}
+
+/// Sale de RCleaner. Si está borrando algo, pregunta antes; si el usuario
+/// insiste, detiene el borrado y sale cuando acaba el archivo en curso.
+pub fn quit(app: &AppHandle) {
+    if !app.state::<AppState>().is_deleting() {
+        app.exit(0);
+        return;
+    }
+    static ASKING: AtomicBool = AtomicBool::new(false);
+    if ASKING.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let handle = app.clone();
+    app.dialog()
+        .message(t("app.quit.body"))
+        .title("RCleaner")
+        .kind(MessageDialogKind::Warning)
+        .buttons(MessageDialogButtons::OkCancelCustom(
+            t("app.quit.stop"),
+            t("app.quit.keep"),
+        ))
+        .show(move |leave| {
+            ASKING.store(false, Ordering::SeqCst);
+            if !leave {
+                return;
+            }
+            let state = handle.state::<AppState>();
+            state.cancel_deletions();
+            for _ in 0..100 {
+                if !state.is_deleting() {
+                    break;
+                }
+                std::thread::sleep(Duration::from_millis(100));
+            }
+            handle.exit(0);
+        });
 }
 
 /// Al cerrarse la última ventana: seguir en la bandeja si se pidió (o si el
@@ -192,7 +329,26 @@ pub fn keep_running(app: &AppHandle) -> bool {
 
 #[cfg(test)]
 mod tests {
-    use super::fit;
+    use super::{centered, fit};
+
+    #[test]
+    fn opens_centered_and_never_larger_than_the_screen() {
+        // Pantalla grande: tamaño de diseño, centrada.
+        assert_eq!(
+            centered((1240.0, 800.0), (0, 0, 1920, 1040)),
+            (340, 120, 1240, 800)
+        );
+        // Portátil pequeño: deja margen.
+        assert_eq!(
+            centered((1240.0, 800.0), (0, 0, 1280, 680)),
+            (51, 27, 1178, 626)
+        );
+        // Segundo monitor a la izquierda.
+        assert_eq!(
+            centered((1000.0, 500.0), (-1920, 100, 1920, 1000)),
+            (-1460, 350, 1000, 500)
+        );
+    }
 
     #[test]
     fn keeps_the_window_inside_the_work_area() {

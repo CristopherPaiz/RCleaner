@@ -703,6 +703,28 @@ impl DiskTree {
         Some(size)
     }
 
+    /// Quita de `id` lo que ya no está en el disco (tras un borrado a medias).
+    /// Devuelve los bytes descontados.
+    pub fn prune_missing(&mut self, id: NodeId) -> u64 {
+        let Some(path) = self.path(id).filter(|_| self.is_attached(id)) else {
+            return 0;
+        };
+        let mut missing = Vec::new();
+        let mut pending = vec![(id, path)];
+        while let Some((id, path)) = pending.pop() {
+            match std::fs::symlink_metadata(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => missing.push(id),
+                _ => pending.extend(
+                    self.nodes[id as usize]
+                        .children
+                        .iter()
+                        .map(|&c| (c, path.join(&*self.nodes[c as usize].name))),
+                ),
+            }
+        }
+        missing.into_iter().filter_map(|n| self.remove(n)).sum()
+    }
+
     fn resort(&mut self, id: NodeId) {
         let mut kids = std::mem::take(&mut self.nodes[id as usize].children);
         kids.sort_unstable_by_key(|&c| Reverse(self.nodes[c as usize].size));
@@ -817,5 +839,18 @@ mod tests {
         assert!(!t.is_attached(a));
         assert_eq!(t.remove(a), None);
         assert_eq!(t.remove(0), None);
+    }
+
+    #[test]
+    fn prune_drops_only_what_is_gone() {
+        let (d, mut t) = sample();
+        let big = t.children(0, 10)[0].id;
+        assert_eq!(t.prune_missing(big), 0);
+        fs::remove_file(d.path().join("big/a.bin")).unwrap();
+        assert_eq!(t.prune_missing(big), 5000);
+        assert_eq!(t.node(big).unwrap().size, 3000);
+        fs::remove_dir_all(d.path().join("big")).unwrap();
+        assert_eq!(t.prune_missing(big), 3000);
+        assert!(!t.is_attached(big));
     }
 }

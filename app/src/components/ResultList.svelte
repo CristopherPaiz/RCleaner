@@ -13,6 +13,7 @@
   import { folderSvg } from "../lib/icons.svelte";
   import { menu, type MenuEntry } from "../lib/menu.svelte";
   import { copyText } from "../lib/activity.svelte";
+  import { flip, slide } from "../lib/motion";
   import { bySubgroup, groupCandidates, shortLabel } from "../lib/results";
 
   interface Props {
@@ -21,6 +22,9 @@
     sortBy?: "size" | "age";
   }
   let { report, query = "", sortBy = "size" }: Props = $props();
+
+  /** Mientras limpia, la selección no se toca: ya se envió. */
+  const cleaning = $derived(app.phase === "cleaning");
 
   // Desplegadas al inicio las categorías cortas; las largas, plegadas.
   const open = new SvelteSet<Category>(
@@ -89,6 +93,7 @@
   }
 
   function rowMenu(e: MouseEvent, f: Finding) {
+    if (cleaning) return e.preventDefault();
     const on = app.selected.has(f.id);
     const excl = f.path ? app.exclusionFor(f.path) : undefined;
     const items: (MenuEntry | false)[] = [
@@ -130,7 +135,7 @@
     <input
       type="checkbox"
       checked={app.selected.has(f.id)}
-      disabled={off}
+      disabled={off || cleaning}
       onchange={() => toggle(f)}
       aria-label={f.label}
     />
@@ -138,14 +143,14 @@
     <div class="main">
       <div class="label ellipsis">{short ? shortLabel(f.label, moduleName(f.module_id)) : f.label}</div>
       <div class="detail ellipsis faint">
-        {#if f.age_days !== undefined}<span class="age">{formatAge(f.age_days)}</span> · {/if}{f.detail ?? (short ? riskLabel(f.risk) : moduleName(f.module_id))}
+        {#if f.age_days !== undefined}<span class="age">{formatAge(f.age_days)}</span>{" · "}{/if}{f.detail ?? (short ? riskLabel(f.risk) : moduleName(f.module_id))}
       </div>
       {#if f.warning}
         <div class="warning"><Icon name="alert" size={13} /> {f.warning}</div>
       {/if}
-      {#if off}<div class="faint small">{t("ui.results.requires_admin")}</div>{/if}
+      {#if app.needsAdmin(f)}<div class="faint small">{t("ui.results.requires_admin")}</div>{/if}
     </div>
-    <span class="risk {f.risk}">{riskLabel(f.risk)}</span>
+    <span class="risk {f.risk}" title={riskLabel(f.risk)}><span class="r-text">{riskLabel(f.risk)}</span></span>
     <span class="size num">{formatBytes(f.bytes)}</span>
     {#if f.path}
       <button class="icon-btn" title={t("ui.common.show_in_explorer")} onclick={() => api.reveal(f.path!)}>
@@ -161,12 +166,13 @@
   {#each groups as g, gi (g.category)}
     {@const st = groupState(g.items)}
     {@const expanded = isOpen(g.category)}
-    <section style:animation-delay="{gi * 30}ms">
+    <section style:animation-delay="{gi * 30}ms" animate:flip>
       <div class="cat" class:expanded>
         <input
           type="checkbox"
           checked={st.all}
           indeterminate={st.some}
+          disabled={cleaning}
           onchange={() => toggleGroup(g.items)}
           aria-label={t("ui.results.select_group", { name: categoryLabel(g.category) })}
         />
@@ -188,7 +194,7 @@
       </div>
 
       {#if expanded}
-        <div class="items">
+        <div class="items" transition:slide={{ rows: g.items.length }}>
           {#if BY_MODULE.includes(g.category) && query.trim() === ""}
             {#each subgroups(g.items) as sg (sg.id)}
               {@const sst = groupState(sg.items)}
@@ -199,6 +205,7 @@
                     type="checkbox"
                     checked={sst.all}
                     indeterminate={sst.some}
+                    disabled={cleaning}
                     onchange={() => toggleGroup(sg.items)}
                     aria-label={t("ui.results.select_group", { name: sg.name })}
                   />
@@ -217,7 +224,7 @@
                   </button>
                 </div>
                 {#if sopen}
-                  <div class="sub-items">
+                  <div class="sub-items" transition:slide={{ rows: sg.items.length }}>
                     {#each sg.items as f (f.id)}
                       {@render row(f, true)}
                     {/each}
@@ -248,7 +255,7 @@
 </div>
 
 <style>
-  .list { overflow: auto; flex: 1; padding: 4px 32px 12px; }
+  .list { overflow: auto; flex: 1; min-height: 0; padding: 4px var(--gutter) 12px; }
   section { border-bottom: 1px solid var(--line); animation: rise 0.25s ease-out backwards; }
   .cat { display: flex; align-items: center; gap: 14px; padding: 0 4px 0 6px; }
   .cat-main {
@@ -266,13 +273,13 @@
   .warn-inline { color: var(--warn); }
   .cat-size { display: flex; flex-direction: column; align-items: flex-end; font-size: 15px; font-weight: 600; }
   .cat-size small { font-size: 11px; font-weight: 400; }
-  .chev { color: var(--text-3); transition: transform 0.15s; }
+  .chev { color: var(--text-3); transition: transform 0.22s var(--ease); }
   .chev.rot { transform: rotate(90deg); }
 
   .items { padding: 0 0 10px 58px; }
   .row {
-    display: grid; grid-template-columns: 18px 22px 1fr 92px 84px 30px; gap: 12px; align-items: center;
-    padding: 9px 10px; border-radius: 9px;
+    display: grid; grid-template-columns: 18px 22px minmax(0, 1fr) 92px 84px 30px; gap: 12px; align-items: center;
+    padding: 9px 10px; border-radius: 9px; transition: background 0.12s, opacity 0.2s;
   }
   .row:hover { background: var(--hover); }
   .row.off { opacity: 0.55; }
@@ -298,5 +305,18 @@
   .grow { flex: 1; }
   .errors { margin: 14px 6px; color: var(--bad); font-size: 13px; }
   .errors summary { cursor: pointer; }
-  .errors .mono { color: var(--text-2); margin: 4px 0; }
+  .errors .mono { color: var(--text-2); margin: 4px 0; word-break: break-word; }
+
+  /* Ventana estrecha: menos sangría y el riesgo, sólo con su punto de color. */
+  @media (max-width: 860px) {
+    .items { padding-left: 14px; }
+    .sub-items { padding-left: 12px; margin-left: 14px; }
+    .row { grid-template-columns: 18px 22px minmax(0, 1fr) 8px 76px 30px; gap: 10px; }
+    .r-text { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .risk { position: relative; }
+  }
+  @media (max-width: 680px), (max-height: 560px) {
+    .cat-main { padding: 9px 6px; }
+    .cat-ic { width: 32px; height: 32px; border-radius: 9px; }
+  }
 </style>

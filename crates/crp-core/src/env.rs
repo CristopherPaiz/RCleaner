@@ -23,6 +23,13 @@ pub struct Env {
     pub program_files: PathBuf,
     /// `%ProgramFiles(x86)%`
     pub program_files_x86: PathBuf,
+    /// Documentos, Escritorio, Descargas… donde estén de verdad (se pueden mover
+    /// a otra unidad o a OneDrive) y las raíces de OneDrive.
+    #[serde(skip)]
+    pub user_folders: Vec<PathBuf>,
+    /// Carpeta de Steam, si está instalado en otro sitio que el habitual.
+    #[serde(skip)]
+    pub steam_dir: Option<PathBuf>,
     #[serde(skip)]
     vars: HashMap<String, String>,
 }
@@ -49,8 +56,25 @@ impl Env {
         let program_files_x86 =
             get("PROGRAMFILES(X86)").unwrap_or_else(|| PathBuf::from(r"C:\Program Files (x86)"));
 
+        let user_folders = [
+            dirs::document_dir(),
+            dirs::desktop_dir(),
+            dirs::download_dir(),
+            dirs::picture_dir(),
+            dirs::audio_dir(),
+            dirs::video_dir(),
+            get("ONEDRIVE"),
+            get("ONEDRIVECONSUMER"),
+            get("ONEDRIVECOMMERCIAL"),
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+
         Self {
             temp: std::env::temp_dir(),
+            user_folders,
+            steam_dir: None,
             home,
             local_app_data,
             roaming_app_data,
@@ -74,6 +98,8 @@ impl Env {
             program_files: root.join("Program Files"),
             program_files_x86: root.join("Program Files (x86)"),
             home,
+            user_folders: Vec::new(),
+            steam_dir: None,
             vars: HashMap::new(),
         }
     }

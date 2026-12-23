@@ -138,6 +138,7 @@
           </span>
           <span class="chips">
             {#if a.missing}<span class="chip warn">{t("ui.startup.missing")}</span>{/if}
+            {#if a.source === "store"}<span class="chip">{t("ui.startup.store")}</span>{/if}
             <span class="chip">{t(`ui.startup.scope_${a.scope}`)}</span>
           </span>
           <span class="ctl" title={locked(a) ? t("ui.startup.needs_admin") : undefined}>
@@ -204,13 +205,13 @@
 </div>
 
 <style>
-  .page { flex: 1; min-height: 0; overflow: auto; padding: 4px 32px 32px; display: flex; flex-direction: column; gap: 14px; max-width: 980px; width: 100%; margin: 0 auto; }
+  .page { flex: 1; min-height: 0; overflow: auto; padding: 4px var(--narrow) 32px; display: flex; flex-direction: column; gap: 14px; }
   .page > * { flex-shrink: 0; }
   .head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; flex-wrap: wrap; }
   .head h1 { font-size: 28px; margin-bottom: 4px; }
   .bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; flex-wrap: wrap; }
   .tabs { display: flex; gap: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 11px; background: var(--raise); }
-  .tabs button { border: 0; background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--text-2); font: inherit; font-size: 13px; display: flex; align-items: center; gap: 6px; }
+  .tabs button { border: 0; background: none; padding: 6px 12px; border-radius: 8px; cursor: pointer; color: var(--text-2); font: inherit; font-size: 13px; display: flex; align-items: center; gap: 6px; white-space: nowrap; transition: background 0.15s, color 0.15s; }
   .tabs button.on { background: var(--hover); color: var(--text); font-weight: 600; }
   .count { font-size: 11px; padding: 0 6px; border-radius: 99px; background: color-mix(in srgb, var(--a) 18%, transparent); color: var(--a); }
   .search { display: flex; align-items: center; gap: 6px; padding: 0 10px; border: 1px solid var(--line); border-radius: 10px; background: var(--raise); color: var(--text-3); }
@@ -220,6 +221,8 @@
   .row { display: grid; grid-template-columns: 28px minmax(0, 1fr) auto auto; align-items: center; gap: 12px; padding: 9px 14px; border-top: 1px solid var(--line); }
   .row:first-child { border-top: 0; }
   .row:hover { background: var(--hover); }
+  .row { transition: background 0.12s; }
+  .row .main, .row .ic { transition: opacity 0.2s; }
   .row.off .main, .row.off .ic { opacity: 0.55; }
   .ic { display: grid; place-items: center; color: var(--a); }
   .main { display: flex; flex-direction: column; min-width: 0; }
@@ -236,5 +239,10 @@
   @media (max-width: 760px) {
     .row { grid-template-columns: 24px minmax(0, 1fr) auto; }
     .chips { display: none; }
+  }
+  @media (max-width: 680px) {
+    .search { flex: 1; }
+    .search input { width: 100%; }
+    .tabs { max-width: 100%; overflow-x: auto; scrollbar-width: none; }
   }
 </style>

@@ -20,7 +20,7 @@
   let { icon, label, busy = false, percent = null, disabled = false, size = 176, onclick }: Props = $props();
 </script>
 
-<div class="orb-wrap" style:--s="{size}px">
+<div class="orb-wrap" style:--max="{size}px">
   {#if busy}<span class="ring" aria-hidden="true"></span>{/if}
   {#if !busy && !disabled}
     <span class="pulse" aria-hidden="true"></span>
@@ -38,7 +38,7 @@
       <span class="stack">
         {#key icon}
           <span class="glyph" in:morph={{ rotate: -30 }} out:morph={{ rotate: 30, duration: 260 }}>
-            <Icon name={icon} size={Math.round(size * 0.3)} stroke={1.6} />
+            <Icon name={icon} stroke={1.6} />
           </span>
         {/key}
       </span>
@@ -49,7 +49,7 @@
         {#if percent !== null}
           <span class="pct num">{percent}<small>%</small></span>
         {:else}
-          <Icon name={icon} size={Math.round(size * 0.24)} stroke={1.6} />
+          <Icon name={icon} stroke={1.6} />
         {/if}
       </span>
       <span class="stop">{t("ui.common.stop")}</span>
@@ -58,7 +58,8 @@
 </div>
 
 <style>
-  .orb-wrap { position: relative; width: var(--s); height: var(--s); display: grid; place-items: center; flex-shrink: 0; }
+  /* En ventanas bajas encoge para que la pantalla quepa sin scroll. */
+  .orb-wrap { --s: min(var(--max), max(108px, 23vh)); position: relative; width: var(--s); height: var(--s); display: grid; place-items: center; flex-shrink: 0; }
 
   .orb {
     position: relative; width: 100%; height: 100%; border: 0; padding: 0; cursor: pointer; color: #fff;
@@ -93,6 +94,8 @@
   }
   .stack { display: grid; place-items: center; }
   .glyph { grid-area: 1 / 1; display: grid; }
+  .glyph :global(svg) { width: calc(var(--s) * 0.3); height: calc(var(--s) * 0.3); }
+  .center :global(svg) { width: calc(var(--s) * 0.24); height: calc(var(--s) * 0.24); }
   .label { font-family: var(--font-display); font-weight: 600; font-size: 15px; letter-spacing: 0.01em; }
   .busy .idle-face { opacity: 0; transform: scale(0.85); }
   .busy-face { opacity: 0; transform: scale(1.1); pointer-events: none; }

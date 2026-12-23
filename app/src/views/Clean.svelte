@@ -3,7 +3,8 @@
   import { bulkPick } from "../lib/results";
   import { isSelected } from "../lib/selectors";
   import { api, type Finding } from "../lib/api";
-  import { formatBytes, formatCount, modeColors, splitBytes, splitPath } from "../lib/format";
+  import { formatBytes, modeColors, splitPath } from "../lib/format";
+  import Amount from "../components/Amount.svelte";
   import ResultList from "../components/ResultList.svelte";
   import ConfirmDialog from "../components/ConfirmDialog.svelte";
   import Glyph from "../components/Glyph.svelte";
@@ -11,8 +12,7 @@
   import ActionButton from "../components/ActionButton.svelte";
   import Dock from "../components/Dock.svelte";
   import Icon from "../components/Icon.svelte";
-  import { fade } from "svelte/transition";
-  import { morph } from "../lib/motion";
+  import { fade, morph, slide } from "../lib/motion";
   import { i18n, t, tn } from "../lib/i18n.svelte";
   import { activity } from "../lib/activity.svelte";
   import ExpandList from "../components/ExpandList.svelte";
@@ -43,14 +43,12 @@
       .map((o) => ({ o, f: findings.find((f) => f.id === o.finding_id) }))
       .sort((a, b) => b.o.freed_bytes - a.o.freed_bytes),
   );
-  const big = $derived(splitBytes(chosenBytes));
   /** Unidad de una ruta ("C:"), en mayúsculas. */
   const driveOf = (path?: string) => (path && /^[a-z]:/i.test(path) ? path.slice(0, 2).toUpperCase() : null);
   /** Dónde busca la limpieza: el disco del sistema y los de tus proyectos. */
   const scanDrives = $derived.by(() => {
     const set = new Set<string>();
-    const sys = driveOf(app.info?.home);
-    if (sys) set.add(sys);
+    for (const d of [app.info?.system_drive, driveOf(app.info?.home)]) if (d) set.add(d);
     for (const r of app.info?.dev_roots ?? []) {
       const d = driveOf(r);
       if (d) set.add(d);
@@ -66,7 +64,6 @@
     }
     return [...map].sort((a, b) => b[1] - a[1]);
   });
-  const freedParts = $derived(splitBytes(freed));
 
   function select(which: "safe" | "all" | "none") {
     app.selected.clear();
@@ -101,6 +98,8 @@
   // ofrecen aquí, sólo con los modos que las incluyen (Profundo), y vienen
   // apagadas.
   const offersDism = $derived(!!app.mode && isSelected(app.mode.modules, "system.component_store"));
+  /** Pedidas, pero el análisis fue el rápido del Resumen, que no las incluye. */
+  const dismPending = $derived(app.quick && offersDism && app.settings.component_store && !!app.info?.is_admin);
   async function setDism(on: boolean) {
     try {
       await app.saveSettings({ ...app.settings, component_store: on });
@@ -201,7 +200,7 @@
 {:else if app.phase === "done" && app.cleanReport}
   <div class="stage">
     <Glyph icon="check" success />
-    <h1 class="hero-num num">{freedParts[0]}<span class="unit">{freedParts[1]}</span></h1>
+    <h1 class="hero-num"><Amount bytes={freed} from={0} duration={900} /></h1>
     <p class="dim lead">
       {t("ui.clean.freed", { n: app.cleanReport.outcomes.length, secs: (app.cleanReport.elapsed_ms / 1000).toLocaleString(i18n.lang, { maximumFractionDigits: 1 }) })}
     </p>
@@ -239,11 +238,11 @@
   <!-- Resultados -->
   <header class="results-head">
     <div class="total">
-      <div class="hero-num num">{big[0]}<span class="unit">{big[1]}</span></div>
+      <div class="hero-num"><Amount bytes={chosenBytes} /></div>
       <p class="dim">
         {t("ui.clean.selected_of", { total: formatBytes(totalBytes), mode: app.mode?.name ?? "" })}
       </p>
-      {#if chosenDrives.length > 0}
+      {#if chosenDrives.length > 1}
         <div class="drives" aria-label={t("ui.clean.on_drives")}>
           {#each chosenDrives as [d, bytes] (d)}
             <span class="drive-chip"><Icon name="drive" size={13} /> {d} <span class="num faint">{formatBytes(bytes)}</span></span>
@@ -265,16 +264,24 @@
 
   <div class="subbar">
     <span class="faint">{t("ui.clean.mark")}</span>
-    <button class="btn quiet small" onclick={() => select("safe")}>{t("ui.clean.mark_safe")}</button>
-    <button class="btn quiet small" onclick={() => select("all")}>{t("ui.clean.mark_all")}</button>
-    <button class="btn quiet small" onclick={() => select("none")}>{t("ui.clean.mark_none")}</button>
+    <button class="btn quiet small" disabled={app.busy} onclick={() => select("safe")}>{t("ui.clean.mark_safe")}</button>
+    <button class="btn quiet small" disabled={app.busy} onclick={() => select("all")}>{t("ui.clean.mark_all")}</button>
+    <button class="btn quiet small" disabled={app.busy} onclick={() => select("none")}>{t("ui.clean.mark_none")}</button>
     {#if needsAdmin}
       <span class="hint"><Icon name="shield" size={14} /> {t("ui.clean.needs_admin")}</span>
     {/if}
   </div>
 
+  {#if dismPending && app.phase === "results"}
+    <div class="pending" transition:slide>
+      <Icon name="clock" size={15} />
+      <span>{t("ui.clean.dism_pending")}</span>
+      <button class="btn small" onclick={() => app.scan()}>{t("ui.clean.dism_now")}</button>
+    </div>
+  {/if}
+
   {#if app.phase === "cleaning"}
-    <div class="cleaning">
+    <div class="cleaning" transition:slide>
       <div class="meter wide"><div style:width="{percent}%"></div></div>
       <span class="faint num">{t("ui.clean.cleaning", { done: app.progress.done, total: app.progress.total })}</span>
       {#if activity.now}
@@ -315,11 +322,14 @@
 <style>
   .stage {
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: safe center;
-    gap: 10px; padding: 0 32px; text-align: center; min-height: 0; overflow: auto;
+    gap: 10px; padding: 0 var(--pad); text-align: center; min-height: 0; overflow: auto;
   }
   .stage > * { flex-shrink: 0; }
   .stage h1 { font-size: 30px; margin-top: 26px; }
   .stage { padding-bottom: 40px; }
+  .stage > :global(:not(.orb-wrap)) { animation: rise 0.4s var(--ease) backwards; }
+  .stage > :global(:nth-child(3)) { animation-delay: 0.06s; }
+  .stage > :global(:nth-child(n + 4)) { animation-delay: 0.12s; }
   .info { display: grid; width: 100%; min-height: 270px; }
   .blk { grid-area: 1 / 1; display: flex; flex-direction: column; align-items: center; gap: 10px; }
 
@@ -331,7 +341,7 @@
     background: color-mix(in srgb, var(--a) 16%, var(--raise-2));
     box-shadow: 0 1px 0 var(--line-2) inset, 0 1px 2px rgb(0 0 0 / 0.25), 0 0 18px -6px color-mix(in srgb, var(--a) 60%, transparent);
   }
-  .pill.ready { transition: transform 0.38s cubic-bezier(0.3, 0.9, 0.3, 1), width 0.38s cubic-bezier(0.3, 0.9, 0.3, 1); }
+  .pill.ready { transition: transform 0.38s var(--ease), width 0.38s var(--ease); }
   .mi { color: var(--mc); display: inline-grid; }
   /* Reserva el ancho en negrita para que los botones no cambien de tamaño. */
   .nm { display: inline-grid; }
@@ -351,8 +361,7 @@
   .meter.wide { width: 100%; margin: 0; }
 
   .hero-num { font-family: var(--font-display); font-size: 46px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.05; }
-  .unit { font-size: 0.45em; font-weight: 500; color: var(--text-2); margin-left: 6px; letter-spacing: 0; }
-  .stage .hero-num { margin-top: 22px; }
+  .stage .hero-num { margin-top: 22px; font-size: 52px; }
 
   .problems { margin-top: 18px; text-align: left; max-width: 640px; width: 100%; }
   .problems summary { cursor: pointer; color: var(--warn); text-align: center; }
@@ -362,13 +371,18 @@
   .where { display: inline-flex; align-items: center; gap: 6px; margin: -4px 0 10px; }
   .drives { display: flex; flex-wrap: wrap; gap: 6px; margin-top: 6px; }
   .drive-chip { display: inline-flex; align-items: center; gap: 5px; padding: 2px 9px; border-radius: 999px; background: var(--raise); font-size: 12px; color: var(--text-2); }
-  .results-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 4px 32px 10px; flex-wrap: wrap; }
-  .tools { display: flex; gap: 8px; align-items: center; }
-  .search { width: 220px; }
-  .subbar { display: flex; align-items: center; gap: 4px; padding: 0 32px 6px; flex-wrap: wrap; }
+  .results-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 24px; padding: 4px var(--gutter) 10px; flex-wrap: wrap; }
+  .tools { display: flex; gap: 8px; align-items: center; max-width: 100%; }
+  .search { width: 220px; min-width: 0; }
+  .pending {
+    display: flex; align-items: center; gap: 10px; margin: 0 var(--gutter) 8px; padding: 8px 8px 8px 14px; border-radius: 10px;
+    font-size: 13px; color: var(--text-2); background: color-mix(in srgb, var(--a) 9%, var(--raise));
+  }
+  .pending span { flex: 1; }
+  .subbar { display: flex; align-items: center; gap: 4px; padding: 0 var(--gutter) 6px; flex-wrap: wrap; }
   .subbar > .faint { font-size: 13px; margin-right: 4px; }
   .hint { margin-left: auto; display: flex; align-items: center; gap: 6px; font-size: 12px; color: var(--warn); }
-  .cleaning { display: flex; align-items: center; gap: 14px; padding: 6px 32px 10px; font-size: 12px; }
+  .cleaning { display: flex; align-items: center; gap: 14px; padding: 6px var(--gutter) 10px; font-size: 12px; }
   .cleaning span { white-space: nowrap; }
   .cleaning .meter.wide { width: 200px; flex-shrink: 0; }
   .cleaning .now { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -376,4 +390,24 @@
   .sel { display: flex; flex-direction: column; align-items: flex-end; }
   .sel strong { font-size: 16px; }
   .sel span { font-size: 12px; }
+
+  @media (max-height: 760px) {
+    .stage { padding-bottom: 16px; gap: 7px; }
+    .stage h1 { font-size: 26px; margin-top: 14px; }
+    .stage .hero-num { font-size: 40px; margin-top: 12px; }
+    .modes { margin-top: 10px; gap: 8px; }
+    .where { margin-bottom: 0; }
+    .desc { height: 3em; }
+    .info { min-height: 230px; }
+  }
+  @media (max-width: 680px), (max-height: 600px) {
+    .results-head .hero-num { font-size: 32px; }
+    .desc { height: 4.5em; }
+  }
+  @media (max-width: 680px) {
+    .tools { width: 100%; }
+    .search { flex: 1; }
+    .cleaning .meter.wide { width: 90px; }
+    .hint { margin-left: 0; }
+  }
 </style>

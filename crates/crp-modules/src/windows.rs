@@ -88,6 +88,46 @@ fn has_user_files(windows_old: &Path) -> bool {
     })
 }
 
+/// Quita todos los enlaces (junctions y symlinks) bajo `root` sin entrar en
+/// ninguno. `take` da permisos sobre **una** carpeta cuando hace falta.
+/// Devuelve `true` sólo si se vio el árbol entero y no queda ninguno.
+fn remove_links(root: &Path, cancel: &CancelToken, take: &dyn Fn(&Path)) -> bool {
+    let is_link = |p: &Path| std::fs::symlink_metadata(p).is_ok_and(|m| m.is_symlink());
+    if is_link(root) {
+        return false;
+    }
+    let mut clean = true;
+    let mut pending = vec![root.to_path_buf()];
+    while let Some(dir) = pending.pop() {
+        if cancel.is_cancelled() {
+            return false;
+        }
+        let entries = std::fs::read_dir(&dir).or_else(|_| {
+            take(&dir);
+            std::fs::read_dir(&dir)
+        });
+        let Ok(entries) = entries else {
+            clean = false;
+            continue;
+        };
+        for entry in entries {
+            let Ok((path, kind)) = entry.and_then(|e| Ok((e.path(), e.file_type()?))) else {
+                clean = false;
+                continue;
+            };
+            if kind.is_symlink() {
+                if fsutil::remove_link(&path).is_err() {
+                    take(&dir);
+                    clean &= fsutil::remove_link(&path).is_ok();
+                }
+            } else if kind.is_dir() {
+                pending.push(path);
+            }
+        }
+    }
+    clean
+}
+
 struct PreviousWindows {
     meta: ModuleMeta,
 }
@@ -102,6 +142,9 @@ impl CleanerModule for PreviousWindows {
         for (dir, key, path) in previous_installs(&ctx.env) {
             // Sin administrador parte del árbol no se puede leer: el tamaño
             // sale por debajo del real, pero sirve para avisar.
+            if ctx.is_excluded(&path) || ctx.contains_exclusion(&path) {
+                continue;
+            }
             let stats = fsutil::measure_path(&path, &ctx.cancel);
             if stats.items == 0 {
                 continue;
@@ -140,22 +183,33 @@ impl CleanerModule for PreviousWindows {
             .find(|(dir, _, _)| dir == key)
             .map(|(_, _, p)| p)
             .ok_or_else(|| Error::Other(format!("{key}: not found")))?;
-        let p = path.to_string_lossy().into_owned();
-        let icacls = |args: &[&str]| {
-            let mut all = vec![p.clone()];
-            all.extend(args.iter().map(|a| (*a).to_owned()));
-            // `/C` sigue aunque algún archivo falle; lo que quede lo cuenta
-            // el borrado como omitido.
-            let _ = exec::run_command(&ctx.env, "icacls", &all);
+        // Da la propiedad y control total a Administradores. `/C` sigue aunque
+        // algún archivo falle; lo que quede lo cuenta el borrado como omitido.
+        let take = |target: &Path, deep: bool| {
+            let grant = format!("{ADMINISTRATORS}:F");
+            for action in [["/setowner", ADMINISTRATORS], ["/grant", &grant]] {
+                let mut args = vec![target.to_string_lossy().into_owned()];
+                args.extend(action.map(str::to_owned));
+                args.extend(["/C", "/Q"].map(str::to_owned));
+                if deep {
+                    args.push("/T".into());
+                }
+                let _ = exec::run_command(&ctx.env, "icacls", &args);
+            }
         };
-        icacls(&["/setowner", ADMINISTRATORS, "/T", "/C", "/Q"]);
-        icacls(&["/grant", &format!("{ADMINISTRATORS}:F"), "/T", "/C", "/Q"]);
+        // `icacls /T` entra en las junctions (también con `/L`) y cambiaría los
+        // permisos de carpetas vivas de fuera: primero se quitan todos los
+        // enlaces. Si alguno se resiste, no se usa `/T`.
+        if remove_links(&path, &ctx.cancel, &|dir| take(dir, false)) {
+            take(&path, true);
+        }
         let stats = fsutil::delete_path(&path, &ctx.cancel);
         Ok(CleanOutcome {
             freed_bytes: stats.freed,
             removed_items: stats.removed,
             skipped_items: stats.skipped,
             errors: stats.errors,
+            deleted: vec![(path, stats.freed)],
             ..Default::default()
         })
     }
@@ -227,7 +281,12 @@ impl CleanerModule for ComponentStore {
         }
         let mut args: Vec<String> = DISM_ARGS.iter().map(|s| (*s).to_owned()).collect();
         args.push("/AnalyzeComponentStore".into());
-        let a = parse_analysis(&exec::command_output(&ctx.env, "dism", &args)?);
+        let a = parse_analysis(&exec::command_output_until(
+            &ctx.env,
+            "dism",
+            &args,
+            &ctx.cancel,
+        )?);
         if !(a.recommended || a.packages > 0) || a.reclaimable_bytes == 0 {
             return Ok(Vec::new());
         }
@@ -307,6 +366,68 @@ The operation completed successfully.";
         assert_eq!(found.len(), 1);
         assert_eq!(found[0].0, "Windows.old");
         assert_eq!(previous_installs_bytes(&env), 1);
+    }
+
+    #[cfg(windows)]
+    fn junction(link: &Path, target: &Path) {
+        let ok = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, target])
+            .output()
+            .unwrap();
+        assert!(ok.status.success(), "{ok:?}");
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn links_are_gone_before_touching_permissions() {
+        let d = tempfile::tempdir().unwrap();
+        let live = d.path().join("live");
+        let old = d.path().join("Windows.old");
+        fs::create_dir_all(live.join("sub")).unwrap();
+        fs::write(live.join(r"sub\f.txt"), b"x").unwrap();
+        fs::create_dir_all(old.join(r"Users\ana")).unwrap();
+        junction(&old.join("Datos"), &live);
+        junction(&old.join(r"Users\ana\Docs"), &live);
+
+        let cancel = CancelToken::new();
+        assert!(remove_links(&old, &cancel, &|_| {}));
+        assert!(!old.join("Datos").exists());
+        assert!(!old.join(r"Users\ana\Docs").exists());
+        assert!(live.join(r"sub\f.txt").exists(), "el destino sigue intacto");
+
+        // Cancelado a medias: no se puede asegurar que no queden.
+        cancel.cancel();
+        assert!(!remove_links(&old, &cancel, &|_| {}));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn cleaning_windows_old_leaves_link_targets_and_exclusions_alone() {
+        let d = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(d.path());
+        fs::create_dir_all(&env.windows_dir).unwrap();
+        let live = d.path().join("live");
+        let old = d.path().join("Windows.old");
+        fs::create_dir_all(&live).unwrap();
+        fs::write(live.join("f.txt"), b"x").unwrap();
+        fs::create_dir_all(old.join("Windows")).unwrap();
+        fs::write(old.join(r"Windows\a.dll"), b"xx").unwrap();
+        junction(&old.join("Datos"), &live);
+
+        let m = PreviousWindows {
+            meta: ModuleMeta::new("system.windows_old", Category::System),
+        };
+        let mut ctx = ScanContext::new(env, true);
+        let found = m.scan(&ctx).unwrap();
+        assert_eq!(found.len(), 1);
+        ctx.exclusions = vec![old.join(r"Windows\a.dll")];
+        assert!(m.scan(&ctx).unwrap().is_empty());
+        ctx.exclusions.clear();
+        let out = m.clean_custom(&found[0], &ctx).unwrap();
+        assert!(!old.exists());
+        assert_eq!(out.freed_bytes, 2);
+        assert!(live.join("f.txt").exists());
     }
 
     #[test]

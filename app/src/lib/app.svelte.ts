@@ -13,7 +13,9 @@ import {
   type Settings,
   type SystemInfo,
 } from "./api";
-import { i18n, resolveLang } from "./i18n.svelte";
+import { i18n, resolveLang, t } from "./i18n.svelte";
+import { space } from "./space.svelte";
+import { toasts } from "./toast.svelte";
 
 export type View = "home" | "clean" | "space" | "dupes" | "startup" | "exclusions" | "settings" | "about";
 export type Phase = "idle" | "scanning" | "results" | "cleaning" | "done";
@@ -50,12 +52,16 @@ class AppStore {
   view = $state<View>("home");
   mode = $state<Mode | null>(null);
   error = $state<string | null>(null);
+  /** Aviso (no es un fallo): p. ej. los ajustes estaban dañados y se recuperaron. */
+  notice = $state<string | null>(null);
 
   // ── Sesión de limpieza ───────────────────────────────────────────────
   phase = $state<Phase>("idle");
   report = $state<ScanReport | null>(null);
   cleanReport = $state<CleanReport | null>(null);
   progress = $state({ done: 0, total: 0, current: "" });
+  /** El análisis lo hizo la app sola: sin lo que tarda minutos (DISM). */
+  quick = $state(false);
   readonly selected = new SvelteSet<string>();
 
   busy = $derived(this.phase === "scanning" || this.phase === "cleaning");
@@ -84,6 +90,7 @@ class AppStore {
     } finally {
       this.loaded = true;
     }
+    this.notice = await api.startupNotice().catch(() => null);
   }
 
   /** Exclusión que contiene `path` (o `undefined`). */
@@ -95,21 +102,34 @@ class AppStore {
     });
   }
 
-  async addExclusion(path: string) {
+  /** `undo`: ofrecer deshacerlo (no, si esto mismo ya es deshacer). */
+  async addExclusion(path: string, undo = true) {
     if (this.exclusionFor(path)) return;
     try {
       await this.saveSettings({ ...this.settings, exclusions: [...this.settings.exclusions, path] });
+      // Lo que queda dentro de la carpeta excluida deja de estar marcado.
+      for (const f of this.report?.findings ?? []) if (!this.selectable(f)) this.selected.delete(f.id);
+      if (undo) this.offerUndo("ui.toast.excluded", "shield", () => this.removeExclusion(path, false));
     } catch (e) {
       this.error = String(e);
     }
   }
 
-  async removeExclusion(path: string) {
+  async removeExclusion(path: string, undo = true) {
     try {
       await this.saveSettings({ ...this.settings, exclusions: this.settings.exclusions.filter((e) => e !== path) });
+      if (undo) this.offerUndo("ui.toast.unexcluded", "ban", () => this.addExclusion(path, false));
     } catch (e) {
       this.error = String(e);
     }
+  }
+
+  private offerUndo(text: string, icon: string, run: () => Promise<void>) {
+    const action = {
+      label: t("ui.common.undo"),
+      run: () => void run().then(() => space.refresh()),
+    };
+    toasts.show(t(text), { icon, action });
   }
 
   private setModes(modes: Mode[], errors: string[]) {
@@ -120,8 +140,11 @@ class AppStore {
   async reloadModes() {
     const list = await api.modes();
     this.setModes(list.modes, list.errors);
-    if (this.mode && !this.modes.some((m) => m.id === this.mode!.id)) this.mode = this.modes[0] ?? null;
-    else if (this.mode) this.mode = this.modes.find((m) => m.id === this.mode!.id) ?? null;
+    const before = this.mode;
+    if (!before) return;
+    this.mode = this.modes.find((m) => m.id === before.id) ?? this.modes[0] ?? null;
+    // Cambió lo que limpia el modo: el análisis que hay es de otra selección.
+    if (!this.busy && this.mode?.modules.join() !== before.modules.join()) this.forget();
   }
 
   async saveSettings(s: Settings) {
@@ -144,7 +167,7 @@ class AppStore {
       i18n.lang = resolveLang(this.info?.language);
       this.modules = await api.modules();
       await this.reloadModes();
-      this.reset();
+      this.forget();
     } catch (e) {
       this.error = String(e);
     }
@@ -178,18 +201,30 @@ class AppStore {
     this.selected.clear();
   }
 
-  selectable(f: Finding) {
-    return !(f.requires_admin && !this.info?.is_admin);
+  /** Descarta el análisis y deja que el Resumen haga otro. */
+  forget() {
+    this.reset();
+    this.estimated = false;
   }
 
-  async scan() {
+  /** Necesita administrador y RCleaner no lo es. */
+  needsAdmin(f: Finding) {
+    return f.requires_admin && !this.info?.is_admin;
+  }
+
+  selectable(f: Finding) {
+    return !this.needsAdmin(f) && !(f.path && this.exclusionFor(f.path));
+  }
+
+  async scan(quick = false) {
     if (!this.mode || this.busy) return;
     this.error = null;
     this.cleanReport = null;
     this.report = null;
+    this.quick = quick;
     this.phase = "scanning";
     try {
-      this.report = await api.scan(this.mode.modules);
+      this.report = await api.scan(this.mode.modules, quick);
       this.selected.clear();
       for (const f of this.report.findings) if (f.selected && this.selectable(f)) this.selected.add(f.id);
       this.phase = "results";

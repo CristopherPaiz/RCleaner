@@ -64,7 +64,8 @@ pub struct EntryFilter {
     /// Patrones glob sobre el **nombre** del archivo (`thumbcache_*.db`). Vacío = todos.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub names: Vec<String>,
-    /// Antigüedad mínima (segundos) según la fecha de modificación.
+    /// Antigüedad mínima (segundos): cuenta la fecha más reciente entre la de
+    /// creación y la de modificación.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub min_age_secs: Option<u64>,
     /// Profundidad máxima bajo la raíz (1 = sólo hijos directos).
@@ -73,6 +74,10 @@ pub struct EntryFilter {
     /// Rutas excluidas por el usuario dentro de la raíz: no se miden ni se borran.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub exclude: Vec<PathBuf>,
+    /// Los archivos pueden ser enlaces duros (stores de pnpm, uv…): borrar uno
+    /// sólo libera espacio si era el último enlace.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub hardlinks: bool,
 }
 
 impl EntryFilter {
@@ -95,7 +100,12 @@ pub enum Action {
         filter: EntryFilter,
     },
     /// Borra rutas completas (archivos o carpetas).
-    DeletePaths { paths: Vec<PathBuf> },
+    DeletePaths {
+        paths: Vec<PathBuf>,
+        /// Ver [`EntryFilter::hardlinks`].
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        hardlinks: bool,
+    },
     /// Ejecuta un programa externo (p. ej. `ollama rm modelo`).
     RunCommand { program: String, args: Vec<String> },
     /// Limpieza propia del módulo (p. ej. vaciar la papelera vía Win32).
@@ -166,6 +176,10 @@ pub struct CleanOutcome {
     /// Archivos que no se pudieron borrar (en uso, sin permisos…).
     pub skipped_items: u64,
     pub errors: Vec<String>,
+    /// Cada ruta sobre la que se borró algo y los bytes que liberó (para el
+    /// registro de borrados). No viaja a la UI: pueden ser cientos.
+    #[serde(skip)]
+    pub deleted: Vec<(PathBuf, u64)>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]

@@ -8,8 +8,8 @@ use crp_core::settings::{
     load_history, unix_now,
 };
 use crp_core::{
-    Background, CancelToken, CleanOptions, CleanReport, DeletionRecord, Env, HistoryEntry, Mode,
-    ModuleMeta, ProgressEvent, ScanReport, Settings, modes, t, tf,
+    Background, CancelToken, CleanOptions, CleanOutcome, CleanReport, DeletionRecord, Env, Finding,
+    HistoryEntry, Mode, ModuleMeta, ProgressEvent, ScanReport, Settings, modes, t, tf,
 };
 use serde::Serialize;
 use std::collections::HashSet;
@@ -61,6 +61,8 @@ fn err(e: impl std::fmt::Display) -> String {
 pub struct SystemInfo {
     is_admin: bool,
     home: PathBuf,
+    /// Unidad de Windows (`C:`).
+    system_drive: String,
     /// Carpetas de proyectos que se usarán (ajustes o detección).
     dev_roots: Vec<PathBuf>,
     /// Carpetas que se detectan automáticamente.
@@ -71,18 +73,34 @@ pub struct SystemInfo {
     language: String,
 }
 
+/// Aviso pendiente del arranque (p. ej. ajustes dañados). Sólo se da una vez.
 #[tauri::command]
+pub fn startup_notice(state: State<'_, AppState>) -> Option<String> {
+    lock(&state.notice).take()
+}
+
+// `(async)`: leen disco o preguntan a Windows; fuera del hilo de la ventana.
+#[tauri::command(async)]
 pub fn system_info(state: State<'_, AppState>) -> SystemInfo {
     let ctx = crp_modules::system_context().with_settings(&lock(&state.settings));
     SystemInfo {
         is_admin: ctx.is_admin,
         auto_dev_roots: default_dev_roots(&Env::from_system()),
+        system_drive: drive_of(&ctx.env.windows_dir),
         home: ctx.env.home,
         dev_roots: ctx.dev_roots,
         config_dir: state.paths.config_dir.clone(),
         version: env!("CARGO_PKG_VERSION"),
         language: crp_core::i18n::language(),
     }
+}
+
+/// `C:\Windows` → `C:`.
+fn drive_of(path: &std::path::Path) -> String {
+    path.components()
+        .next()
+        .map(|c| c.as_os_str().to_string_lossy().to_uppercase())
+        .unwrap_or_default()
 }
 
 #[derive(Serialize)]
@@ -93,7 +111,7 @@ pub struct Drive {
     free_bytes: u64,
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn drives() -> Vec<Drive> {
     crp_platform::drives::fixed_drives()
         .into_iter()
@@ -106,13 +124,13 @@ pub fn drives() -> Vec<Drive> {
         .collect()
 }
 
-#[tauri::command]
+#[tauri::command(async)]
 pub fn history(state: State<'_, AppState>) -> Vec<HistoryEntry> {
     load_history(&state.paths.history_file())
 }
 
 /// Registro de lo eliminado, lo más reciente primero.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn deletions(state: State<'_, AppState>, limit: Option<usize>) -> Vec<DeletionRecord> {
     load_deletions(
         &state.paths.deletions_file(),
@@ -133,7 +151,7 @@ pub struct RecycleBin {
 }
 
 /// Tamaño de la papelera de reciclaje (todas las unidades).
-#[tauri::command]
+#[tauri::command(async)]
 pub fn recycle_bin() -> Option<RecycleBin> {
     crp_platform::recycle_bin::query().ok().map(|r| RecycleBin {
         bytes: r.bytes,
@@ -148,7 +166,7 @@ pub fn log_deletions(state: &AppState, records: &[DeletionRecord]) {
 }
 
 /// Cuántos borrados hay guardados en el registro.
-#[tauri::command]
+#[tauri::command(async)]
 pub fn deletions_count(state: State<'_, AppState>) -> usize {
     count_deletions(&state.paths.deletions_file())
 }
@@ -174,9 +192,10 @@ pub fn list_modes(state: State<'_, AppState>) -> ModeList {
     ModeList { modes, errors }
 }
 
+/// `editing` = id del modo que se está editando (`None` si es nuevo).
 #[tauri::command]
-pub fn save_mode(state: State<'_, AppState>, mode: Mode) -> CmdResult<()> {
-    modes::save_user(&state.paths.modes_dir(), &mode)
+pub fn save_mode(state: State<'_, AppState>, mode: Mode, editing: Option<String>) -> CmdResult<()> {
+    modes::save_user(&state.paths.modes_dir(), &mode, editing.as_deref())
         .map(|_| ())
         .map_err(err)
 }
@@ -245,6 +264,7 @@ pub fn save_settings(
     }
     settings.save(&state.paths.settings_file()).map_err(err)?;
     let language_changed = previous.language != settings.language;
+    let theme = (previous.theme != settings.theme).then(|| settings.theme.clone());
     if language_changed {
         crate::state::apply_language(&settings);
         // Los nombres de módulos y hallazgos se generan en el idioma activo.
@@ -254,6 +274,9 @@ pub fn save_settings(
     *lock(&state.settings) = settings;
     if language_changed {
         crate::tray::refresh_menu(&app);
+    }
+    if let Some(theme) = theme {
+        crate::tray::apply_theme(&app, theme.as_deref());
     }
     Ok(())
 }
@@ -278,10 +301,13 @@ pub async fn scan(
     app: AppHandle,
     state: State<'_, AppState>,
     selectors: Vec<String>,
+    // Análisis que la app hace sola (al abrir): sin lo que tarda minutos.
+    quick: Option<bool>,
 ) -> CmdResult<ScanReport> {
     let _busy = state.busy();
     let engine = lock(&state.engine).clone();
-    let ctx = state.fresh_context();
+    let mut ctx = state.fresh_context();
+    ctx.component_store &= !quick.unwrap_or(false);
     let report = tauri::async_runtime::spawn_blocking(move || {
         let sink = move |e: ProgressEvent| {
             let _ = app.emit(PROGRESS_EVENT, e);
@@ -293,6 +319,20 @@ pub async fn scan(
 
     *lock(&state.last_scan) = report.findings.clone();
     Ok(report)
+}
+
+/// Todo lo que tocó un hallazgo, para el registro. Los que no dan rutas (la
+/// papelera, DISM) se anotan con la suya o con su nombre.
+fn deleted_paths(o: &CleanOutcome, f: Option<&Finding>) -> Vec<(PathBuf, u64)> {
+    if !o.deleted.is_empty() {
+        return o.deleted.clone();
+    }
+    f.map(|f| {
+        let path = f.path.clone().unwrap_or_else(|| PathBuf::from(&f.label));
+        (path, o.freed_bytes)
+    })
+    .into_iter()
+    .collect()
 }
 
 #[tauri::command]
@@ -313,7 +353,11 @@ pub async fn clean(
         return Err(t("app.stale_scan"));
     }
 
-    let _busy = state.busy();
+    let _busy = if dry_run {
+        state.busy()
+    } else {
+        state.busy_deleting()
+    };
     let engine = lock(&state.engine).clone();
     let ctx = state.fresh_context();
     let ticker = now_ticker(app.clone(), ctx.cancel.clone());
@@ -334,15 +378,16 @@ pub async fn clean(
             .outcomes
             .iter()
             .filter(|o| o.freed_bytes > 0 || o.removed_items > 0)
-            .filter_map(|o| {
-                let f = cleaned.iter().find(|f| f.id == o.finding_id)?;
-                Some(DeletionRecord {
-                    timestamp: now,
-                    source: "clean".into(),
-                    path: f.path.clone().unwrap_or_else(|| PathBuf::from(&f.label)),
-                    bytes: o.freed_bytes,
-                    permanent: true,
-                })
+            .flat_map(|o| {
+                let f = cleaned.iter().find(|f| f.id == o.finding_id);
+                deleted_paths(o, f)
+            })
+            .map(|(path, bytes)| DeletionRecord {
+                timestamp: now,
+                source: "clean".into(),
+                path,
+                bytes,
+                permanent: true,
             })
             .collect();
         log_deletions(&state, &records);
@@ -491,7 +536,10 @@ pub fn to_tray(app: AppHandle) {
 /// Relanza la app como administrador y cierra esta instancia. La nueva espera
 /// a que esta termine (si no, la instancia única la cerraría).
 #[tauri::command]
-pub fn restart_as_admin(app: AppHandle) -> CmdResult<()> {
+pub fn restart_as_admin(app: AppHandle, state: State<'_, AppState>) -> CmdResult<()> {
+    if state.is_deleting() {
+        return Err(t("app.busy_deleting"));
+    }
     let args = [crate::WAIT_ARG.to_owned(), std::process::id().to_string()];
     crp_platform::relaunch_elevated(&args)
         .map_err(|e| tf("app.elevate_failed", &[("error", &e)]))?;

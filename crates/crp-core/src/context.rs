@@ -76,7 +76,7 @@ impl ScanContext {
     }
 
     pub fn with_dev_roots(mut self, roots: Vec<PathBuf>) -> Self {
-        self.dev_roots = roots;
+        self.dev_roots = without_nested(roots);
         self
     }
 
@@ -91,7 +91,7 @@ impl ScanContext {
     /// Aplica los ajustes del usuario (carpetas de proyectos y exclusiones).
     pub fn with_settings(mut self, settings: &Settings) -> Self {
         if !settings.dev_roots.is_empty() {
-            self.dev_roots = settings.dev_roots.clone();
+            self.dev_roots = without_nested(settings.dev_roots.clone());
         }
         self.exclusions = settings.exclusions.clone();
         self.privacy = settings.privacy;
@@ -103,6 +103,31 @@ impl ScanContext {
     pub fn is_excluded(&self, path: &Path) -> bool {
         self.exclusions.iter().any(|e| path_within(path, e))
     }
+
+    /// `true` si dentro de `path` hay alguna exclusión (o es una): borrarla
+    /// entera se llevaría lo que el usuario pidió conservar.
+    pub fn contains_exclusion(&self, path: &Path) -> bool {
+        self.exclusions.iter().any(|e| path_within(e, path))
+    }
+
+    /// Exclusiones que quedan dentro de `path`.
+    pub fn exclusions_in<'a>(&'a self, path: &'a Path) -> impl Iterator<Item = &'a PathBuf> {
+        self.exclusions.iter().filter(move |e| path_within(e, path))
+    }
+}
+
+/// Quita rutas repetidas y las que están dentro de otra de la lista: recorrer
+/// las dos daría los mismos hallazgos dos veces. Conserva el orden.
+pub fn without_nested(roots: Vec<PathBuf>) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = Vec::with_capacity(roots.len());
+    for r in roots {
+        if out.iter().any(|o| path_within(&r, o)) {
+            continue;
+        }
+        out.retain(|o| !path_within(o, &r));
+        out.push(r);
+    }
+    out
 }
 
 /// `child` es igual a `parent` o está dentro (sin distinguir mayúsculas ni `/`/`\`).
@@ -137,12 +162,8 @@ pub fn default_dev_roots(env: &Env) -> Vec<PathBuf> {
         .map(|n| env.home.join(n))
         .filter(|p| p.is_dir())
         .collect();
-    // En Windows las rutas no distinguen mayúsculas: quitar duplicados y anidadas.
     roots.sort_by_key(|p| p.to_string_lossy().to_lowercase());
-    roots.dedup_by_key(|p| p.to_string_lossy().to_lowercase());
-    let snapshot = roots.clone();
-    roots.retain(|p| !snapshot.iter().any(|q| q != p && path_within(p, q)));
-    roots
+    without_nested(roots)
 }
 
 #[cfg(test)]
@@ -155,5 +176,26 @@ mod tests {
         assert!(path_within(Path::new(r"C:\a\b"), Path::new(r"C:\a\b")));
         assert!(!path_within(Path::new(r"C:\a\bc"), Path::new(r"C:\a\b")));
         assert!(!path_within(Path::new(r"C:\a"), Path::new("")));
+    }
+
+    #[test]
+    fn nested_and_repeated_roots_are_dropped() {
+        let p = |s: &str| PathBuf::from(s);
+        assert_eq!(
+            without_nested(vec![
+                p(r"C:\docs\Progra"),
+                p(r"D:\code"),
+                p(r"c:\DOCS"),
+                p(r"C:\docs\"),
+                p(r"D:\code2"),
+            ]),
+            [p(r"D:\code"), p(r"c:\DOCS"), p(r"D:\code2")]
+        );
+        let s = Settings {
+            dev_roots: vec![p(r"C:\docs"), p(r"C:\docs\Progra")],
+            ..Default::default()
+        };
+        let ctx = ScanContext::new(Env::sandbox(Path::new(r"C:\sb")), false).with_settings(&s);
+        assert_eq!(ctx.dev_roots, [p(r"C:\docs")]);
     }
 }

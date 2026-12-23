@@ -3,10 +3,11 @@
 //! No incluye Prefetch a propósito: borrarlo empeora el arranque.
 
 use crp_core::{
-    Action, Category, CleanOutcome, CleanerModule, Engine, Error, Finding, ModuleMeta,
+    Action, Category, CleanOutcome, CleanerModule, Engine, Env, Error, Finding, ModuleMeta,
     PathRuleModule, Result, Risk, ScanContext, Target, t,
 };
 use crp_platform::recycle_bin;
+use std::path::PathBuf;
 
 pub fn register(e: &mut Engine) {
     e.register(PathRuleModule::new(
@@ -99,9 +100,9 @@ pub fn register(e: &mut Engine) {
                 ),
                 Target::contents(
                     "steam",
-                    [ctx.env
-                        .program_files_x86
-                        .join(r"Steam\steamapps\shadercache")],
+                    steam_libraries(&ctx.env)
+                        .into_iter()
+                        .map(|l| l.join(r"steamapps\shadercache")),
                 )
                 .risk(Risk::Moderate),
             ]
@@ -135,6 +136,37 @@ pub fn register(e: &mut Engine) {
     e.register(RecycleBin {
         meta: ModuleMeta::new("system.recycle_bin", Category::System).risk(Risk::Moderate),
     });
+}
+
+/// Bibliotecas de Steam en todas las unidades: la carpeta de Steam y las que
+/// apunta en `libraryfolders.vdf`.
+fn steam_libraries(env: &Env) -> Vec<PathBuf> {
+    let mut out = Vec::new();
+    for steam in env
+        .steam_dir
+        .iter()
+        .chain([&env.program_files_x86.join("Steam")])
+    {
+        out.push(steam.clone());
+        let vdf = steam.join(r"steamapps\libraryfolders.vdf");
+        if let Ok(text) = std::fs::read_to_string(vdf) {
+            out.extend(library_paths(&text));
+        }
+    }
+    out
+}
+
+/// Líneas `"path"  "D:\\SteamLibrary"` de un `libraryfolders.vdf`.
+fn library_paths(vdf: &str) -> Vec<PathBuf> {
+    vdf.lines()
+        .filter_map(|l| {
+            let mut quoted = l.trim().split('"').skip(1).step_by(2);
+            let key = quoted.next()?;
+            let value = quoted.next()?.replace(r"\\", r"\");
+            (key.eq_ignore_ascii_case("path") && !value.is_empty()).then(|| PathBuf::from(value))
+        })
+        .filter(|p| p.is_absolute())
+        .collect()
 }
 
 /// Papelera vía Win32 (`SHQueryRecycleBin` / `SHEmptyRecycleBin`).
@@ -180,5 +212,29 @@ impl CleanerModule for RecycleBin {
             removed_items: before.items,
             ..Default::default()
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn steam_libraries_on_other_drives() {
+        let d = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(d.path());
+        let apps = env.program_files_x86.join(r"Steam\steamapps");
+        std::fs::create_dir_all(&apps).unwrap();
+        let vdf = "\"libraryfolders\"\n{\n\t\"0\"\n\t{\n\t\t\"path\"\t\t\"C:\\\\Steam\"\n\
+                   \t\t\"label\"\t\t\"\"\n\t}\n\t\"1\"\n\t{\n\t\t\"path\"\t\t\"D:\\\\Steam Library\"\n\t}\n}\n";
+        std::fs::write(apps.join("libraryfolders.vdf"), vdf).unwrap();
+        assert_eq!(
+            steam_libraries(&env),
+            [
+                env.program_files_x86.join("Steam"),
+                PathBuf::from(r"C:\Steam"),
+                PathBuf::from(r"D:\Steam Library"),
+            ]
+        );
     }
 }

@@ -12,6 +12,7 @@ use serde::Deserialize;
 use std::collections::HashMap;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::Mutex;
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
@@ -20,6 +21,7 @@ pub fn register(e: &mut crp_core::Engine) {
         meta: ModuleMeta::new("ai.ollama", Category::Ai)
             .risk(Risk::Advanced)
             .closes(&["ollama.exe", "ollama app.exe"]),
+        cleaning: Mutex::new(()),
     });
 
     e.register(PathRuleModule::new(
@@ -147,7 +149,15 @@ struct Manifest {
 
 impl Manifest {
     fn read(path: &Path) -> Option<Self> {
-        serde_json::from_slice(&fs::read(path).ok()?).ok()
+        let m: Self = serde_json::from_slice(&fs::read(path).ok()?).ok()?;
+        // El digest acaba siendo un nombre de archivo: nada de `..` ni `\`.
+        let valid = |d: &str| {
+            !d.is_empty()
+                && d.chars()
+                    .all(|c| c.is_ascii_alphanumeric() || matches!(c, ':' | '-' | '_'))
+        };
+        let ok = m.blobs().all(|b| valid(&b.digest));
+        ok.then_some(m)
     }
 
     fn blobs(&self) -> impl Iterator<Item = &Layer> {
@@ -178,6 +188,17 @@ fn model_name(rel: &Path) -> Option<String> {
 
 struct Ollama {
     meta: ModuleMeta,
+    /// Los modelos se borran de uno en uno: si dos que comparten capas se
+    /// borraran a la vez, cada uno vería al otro y las capas quedarían huérfanas.
+    cleaning: Mutex<()>,
+}
+
+/// Manifiestos instalados.
+#[derive(Default)]
+struct Installed {
+    models: Vec<(PathBuf, Manifest)>,
+    /// No se pudieron leer: no se sabe qué capas usan.
+    unreadable: Vec<PathBuf>,
 }
 
 impl Ollama {
@@ -188,16 +209,27 @@ impl Ollama {
     }
 
     /// Todos los manifiestos instalados.
-    fn manifests(models: &Path) -> Vec<(PathBuf, Manifest)> {
-        WalkDir::new(models.join("manifests"))
-            .min_depth(4)
-            .max_depth(4)
-            .follow_links(false)
-            .into_iter()
-            .filter_map(std::result::Result::ok)
-            .filter(|e| e.file_type().is_file())
-            .filter_map(|e| Manifest::read(e.path()).map(|m| (e.into_path(), m)))
-            .collect()
+    fn manifests(models: &Path) -> Installed {
+        let mut out = Installed::default();
+        let root = models.join("manifests");
+        if !root.is_dir() {
+            return out;
+        }
+        for entry in WalkDir::new(&root).max_depth(4).follow_links(false) {
+            match entry {
+                Ok(e) if e.depth() == 4 && e.file_type().is_file() => {
+                    match Manifest::read(e.path()) {
+                        Some(m) => out.models.push((e.into_path(), m)),
+                        None => out.unreadable.push(e.into_path()),
+                    }
+                }
+                Ok(_) => {}
+                Err(e) => out
+                    .unreadable
+                    .push(e.path().map_or_else(|| root.clone(), Path::to_path_buf)),
+            }
+        }
+        out
     }
 
     /// Cuántos modelos usan cada blob.
@@ -219,7 +251,16 @@ impl CleanerModule for Ollama {
 
     fn scan(&self, ctx: &ScanContext) -> Result<Vec<Finding>> {
         let models = Self::models_dir(ctx);
-        let all = Self::manifests(&models);
+        let Installed {
+            models: all,
+            unreadable,
+        } = Self::manifests(&models);
+        let warning = unreadable.first().map(|p| {
+            tf(
+                "module.ai.ollama.unreadable_manifest",
+                &[("path", &p.display())],
+            )
+        });
         let usage = Self::usage(&all);
         let manifests_root = models.join("manifests");
 
@@ -229,6 +270,9 @@ impl CleanerModule for Ollama {
             let Some(name) = model_name(rel) else {
                 continue;
             };
+            if ctx.is_excluded(path) {
+                continue;
+            }
             let total: u64 = manifest.blobs().map(|b| b.size).sum();
             let unique: u64 = manifest
                 .blobs()
@@ -254,7 +298,7 @@ impl CleanerModule for Ollama {
                 requires_admin: false,
                 selected: false,
                 age_days: age_days(path),
-                warning: None,
+                warning: warning.clone(),
                 action: Action::Custom {
                     key: path.to_string_lossy().into_owned(),
                 },
@@ -275,6 +319,10 @@ impl CleanerModule for Ollama {
         if !manifest_path.starts_with(models.join("manifests")) {
             return Err(Error::Protected(manifest_path));
         }
+        let _one_at_a_time = self
+            .cleaning
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let manifest = Manifest::read(&manifest_path).ok_or_else(|| {
             Error::Other(tf(
                 "module.ai.ollama.bad_manifest",
@@ -283,7 +331,16 @@ impl CleanerModule for Ollama {
         })?;
 
         let others = Self::manifests(&models);
+        // Con uno ilegible no se sabe qué capas usa: mejor no borrar nada que
+        // romper ese modelo.
+        if let Some(p) = others.unreadable.first() {
+            return Err(Error::Other(tf(
+                "module.ai.ollama.unreadable_manifest",
+                &[("path", &p.display())],
+            )));
+        }
         let still_used: std::collections::HashSet<&str> = others
+            .models
             .iter()
             .filter(|(p, _)| *p != manifest_path)
             .flat_map(|(_, m)| m.blobs().map(|b| b.digest.as_str()))
@@ -297,6 +354,9 @@ impl CleanerModule for Ollama {
             .filter(|b| !still_used.contains(b.digest.as_str()))
         {
             let p = blob_path(&models, &blob.digest);
+            if ctx.is_excluded(&p) {
+                continue;
+            }
             let size = fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
             match fs::remove_file(&p) {
                 Ok(()) => {
@@ -310,6 +370,7 @@ impl CleanerModule for Ollama {
                 }
             }
         }
+        out.deleted.push((manifest_path, out.freed_bytes));
         Ok(out)
     }
 }
@@ -393,6 +454,55 @@ mod tests {
             "capa compartida intacta"
         );
         assert!(blob_path(&models, "sha256:b").exists());
+    }
+
+    /// Dos modelos que comparten una capa.
+    fn two_models() -> (tempfile::TempDir, PathBuf, Engine, ScanContext) {
+        let dir = tempfile::tempdir().unwrap();
+        let env = Env::sandbox(dir.path());
+        let models = env.home.join(r".ollama\models");
+        write_blob(&models, "sha256:shared", 100);
+        write_manifest(&models, "alpha", &[("sha256:shared", 100)]);
+        write_manifest(&models, "beta", &[("sha256:shared", 100)]);
+        let mut engine = Engine::new();
+        register(&mut engine);
+        (dir, models, engine, ScanContext::new(env, false))
+    }
+
+    #[test]
+    fn ollama_refuses_when_a_manifest_is_unreadable() {
+        let (_dir, models, engine, ctx) = two_models();
+        let beta = models.join(r"manifests\registry.ollama.ai\library\beta\latest");
+        fs::write(
+            &beta,
+            r#"{"layers":[{"digest":"sha256:shared","size":"100"}]}"#,
+        )
+        .unwrap();
+        let report = engine.scan(&["ai.ollama".into()], &ctx, &NoProgress);
+        assert_eq!(report.findings.len(), 1);
+        assert!(report.findings[0].warning.is_some());
+        let res = engine.clean(&report.findings, CleanOptions::default(), &ctx, &NoProgress);
+        assert_eq!(res.outcomes[0].errors.len(), 1);
+        assert!(blob_path(&models, "sha256:shared").exists());
+        assert!(report.findings[0].path.as_ref().unwrap().exists());
+    }
+
+    #[test]
+    fn ollama_models_deleted_together_leave_no_orphans() {
+        let (_dir, models, engine, ctx) = two_models();
+        let report = engine.scan(&["ai.ollama".into()], &ctx, &NoProgress);
+        assert_eq!(report.findings.len(), 2);
+        let res = engine.clean(&report.findings, CleanOptions::default(), &ctx, &NoProgress);
+        assert_eq!(res.freed_bytes(), 100);
+        assert!(!blob_path(&models, "sha256:shared").exists());
+    }
+
+    #[test]
+    fn ollama_rejects_digests_that_are_paths() {
+        let (_dir, models, _, _) = two_models();
+        let f = models.join("m");
+        fs::write(&f, r#"{"layers":[{"digest":"..\\..\\x","size":1}]}"#).unwrap();
+        assert!(Manifest::read(&f).is_none());
     }
 
     #[test]

@@ -29,8 +29,11 @@
   .switch.on { background: linear-gradient(135deg, var(--a), var(--b)); border-color: transparent; }
   .knob {
     position: absolute; top: 2px; left: 2px; width: 16px; height: 16px; border-radius: 50%;
-    background: var(--text-2); transition: transform 0.15s, background 0.15s;
+    background: var(--text-2); transition: transform 0.24s var(--ease), background 0.15s, width 0.15s;
   }
+  /* Al pulsar, el botón se estira hacia el otro lado. */
+  .switch:active:not(:disabled) .knob { width: 20px; }
+  .switch.on:active:not(:disabled) .knob { transform: translateX(14px); }
   .switch.on .knob { transform: translateX(18px); background: #fff; }
   .switch:disabled { opacity: 0.45; cursor: default; }
 </style>

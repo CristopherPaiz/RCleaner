@@ -177,7 +177,7 @@
       },
       "poetry": {
         "name": "Poetry cache",
-        "desc": "Packages and artifacts downloaded by Poetry.",
+        "desc": "Packages and artifacts downloaded by Poetry. Virtual environments are left alone.",
         "target": {
           "cache": "Poetry cache"
         }
@@ -249,7 +249,7 @@
       },
       "maven": {
         "name": "Maven repository",
-        "desc": "Dependencies downloaded to ~/.m2/repository.",
+        "desc": "Dependencies downloaded to ~/.m2/repository. Keeps what you published yourself with mvn install.",
         "target": {
           "repo": "Local Maven repository"
         }
@@ -288,7 +288,8 @@
         "desc": "Each model downloaded with `ollama pull`. Layers shared with other models are kept.",
         "total": "Total size {size}",
         "shared": "{size} shared with other models",
-        "bad_manifest": "unreadable manifest: {path}"
+        "bad_manifest": "unreadable manifest: {path}",
+        "unreadable_manifest": "The manifest {path} can't be read, so there is no way to know which layers that model uses. Nothing is deleted to avoid breaking it; reinstall it or remove it with \"ollama rm\"."
       },
       "huggingface": {
         "name": "Hugging Face",
@@ -320,7 +321,9 @@
     "mode_exists": "mode '{id}' already exists; change its id",
     "mode_bad_id": "invalid id: use lowercase letters, digits, '-' or '_'",
     "mode_builtin": "'{id}' is a built-in mode",
-    "mode_incomplete": "a mode needs a name and at least one module"
+    "mode_incomplete": "a mode needs a name and at least one module",
+    "settings_restored": "The settings file was damaged and was restored from its backup copy. Check that your exclusions are as you left them.",
+    "settings_lost": "Your settings could not be read and there is no backup copy: your exclusions were lost. Add them again before cleaning. The damaged file was kept as settings.damaged.json ({error})"
   },
   "error": {
     "io": "I/O error on {path}: {error}",
@@ -332,7 +335,8 @@
     "command": "command '{program}' failed: {error}",
     "config": "invalid configuration: {error}",
     "not_in_path": "not found in PATH",
-    "not_a_folder": "not a folder"
+    "not_a_folder": "not a folder",
+    "excluded": "{path} is in your exclusions or contains one: left untouched"
   },
   "disk": {
     "small_items_one": "{n} small item",
@@ -383,7 +387,17 @@
     "autostart_failed": "Couldn't change start with Windows: {error}",
     "unknown_link": "Unknown link",
     "excluded_path": "{path} is in your exclusions",
-    "not_removed": "{path}: couldn't be fully deleted"
+    "not_removed": "{path}: couldn't be fully deleted",
+    "contains_excluded": "{path} contains {excluded}, which is in your exclusions",
+    "scan_cancelled": "Scan cancelled",
+    "dupe_changed": "{path} changed since the search: it may no longer be a duplicate. Search again.",
+    "dupe_last_copy": "{path} was not deleted: the copy you were keeping changed or no longer exists. Search again.",
+    "busy_deleting": "A deletion is in progress. Wait for it to finish or stop it first.",
+    "quit": {
+      "body": "RCleaner is deleting files. If you quit now it stops, and whatever is left stays undeleted.",
+      "stop": "Stop and quit",
+      "keep": "Keep deleting"
+    }
   },
   "ui": {
     "nav": {
@@ -438,7 +452,8 @@
       "modules_one": "{n} module",
       "modules_other": "{n} modules",
       "show_less": "Show less",
-      "deleted_forever": "deleted for good"
+      "deleted_forever": "deleted for good",
+      "undo": "Undo"
     },
     "age": {
       "today": "today",
@@ -485,7 +500,9 @@
       "local_disk": "Local disk",
       "used_of": "{used} used of {total}",
       "can_free_safe": "{size} can be freed safely",
-      "other_drives": "Other drives"
+      "other_drives": "Other drives",
+      "rec_done": "Cleanup finished: {size} freed",
+      "rec_done_text": "See what was cleaned and whether anything was left."
     },
     "clean": {
       "title": "Cleanup",
@@ -514,8 +531,10 @@
       "where": "Looks on the system drive and your projects: {drives}",
       "on_drives": "By drive",
       "dism": "Include superseded Windows updates (DISM)",
-      "dism_hint": "It takes a while: 2 to 10 more minutes, and it can't be cancelled halfway.",
-      "dism_admin": "It takes a while (2 to 10 more minutes) and needs administrator."
+      "dism_hint": "It takes a while: 2 to 10 more minutes. Cleaning this part can't be stopped halfway.",
+      "dism_admin": "It takes a while (2 to 10 more minutes) and needs administrator.",
+      "dism_pending": "Superseded Windows updates (DISM) haven't been analyzed yet: it takes several minutes.",
+      "dism_now": "Analyze them now"
     },
     "results": {
       "select_group": "Select {name}",
@@ -856,7 +875,13 @@
       "start_manual": "Manual",
       "start_disabled": "Disabled",
       "apps_on_one": "1 program on at sign-in.",
-      "apps_on_other": "{n} programs on at sign-in."
+      "apps_on_other": "{n} programs on at sign-in.",
+      "store": "Microsoft Store"
+    },
+    "toast": {
+      "copied": "Copied",
+      "excluded": "Added to exclusions: it won't be cleaned or deleted",
+      "unexcluded": "Removed from exclusions"
     }
   },
   "cli": {
@@ -895,6 +920,7 @@
     "nothing": "Nothing to clean with those criteria.",
     "cleaning": "cleaning…",
     "dry_run": "DRY RUN: {size} would be freed. Repeat with --yes to clean.",
-    "freed": "Freed: {size}  ·  skipped (in use/no access): {skipped}  ·  {ms} ms"
+    "freed": "Freed: {size}  ·  skipped (in use/no access): {skipped}  ·  {ms} ms",
+    "settings_lost": "Your exclusions could not be read, so nothing is deleted. Open RCleaner, check them and save them."
   }
 }

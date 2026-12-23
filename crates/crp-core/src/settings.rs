@@ -3,6 +3,7 @@
 //! ```text
 //! %APPDATA%\RCleaner\
 //!   settings.json   carpetas de proyectos, exclusiones, modo por defecto
+//!   settings.bak    copia de lo último guardado (por si se daña el anterior)
 //!   history.json    últimas limpiezas (fecha, modo, espacio liberado)
 //!   deleted.log     registro de todo lo eliminado (una línea JSON por ruta)
 //!   modes\*.toml    modos personalizados
@@ -10,6 +11,7 @@
 
 use crate::env::Env;
 use crate::error::{Error, Result};
+use crate::i18n::{t, tf};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
@@ -152,9 +154,60 @@ impl Settings {
         read_json(path).map(Option::unwrap_or_default)
     }
 
+    /// Guarda los ajustes y una copia igual al lado (ver [`Settings::recover`]).
     pub fn save(&self, path: &Path) -> Result<()> {
-        write_json(path, self)
+        write_json(path, self)?;
+        // La copia es un extra: si falla, lo principal ya está guardado.
+        let _ = write_json(&backup_of(path), self);
+        Ok(())
     }
+
+    /// Lee los ajustes aunque el archivo esté dañado.
+    ///
+    /// Volver a los valores por defecto sin decir nada perdería las
+    /// **exclusiones** y se limpiaría lo que el usuario pidió conservar. Por eso
+    /// se prueba con la copia y se informa de lo que pasó. El archivo dañado se
+    /// conserva como `settings.damaged.json`.
+    pub fn recover(path: &Path) -> (Self, Recovery) {
+        let error = match Self::load(path) {
+            Ok(s) => return (s, Recovery::NotNeeded),
+            Err(e) => e.to_string(),
+        };
+        let _ = std::fs::copy(path, path.with_file_name("settings.damaged.json"));
+        match read_json(&backup_of(path)) {
+            Ok(Some(s)) => {
+                let s: Self = s;
+                let _ = s.save(path);
+                (s, Recovery::FromBackup)
+            }
+            _ => (Self::default(), Recovery::Lost(error)),
+        }
+    }
+}
+
+/// Qué hizo falta para leer los ajustes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Recovery {
+    NotNeeded,
+    /// Estaban dañados; se usó la copia.
+    FromBackup,
+    /// Dañados y sin copia: valores por defecto, **sin exclusiones**.
+    Lost(String),
+}
+
+impl Recovery {
+    /// Aviso para el usuario, si hay algo que contar.
+    pub fn notice(&self) -> Option<String> {
+        match self {
+            Self::NotNeeded => None,
+            Self::FromBackup => Some(t("core.settings_restored")),
+            Self::Lost(e) => Some(tf("core.settings_lost", &[("error", e)])),
+        }
+    }
+}
+
+fn backup_of(path: &Path) -> PathBuf {
+    path.with_extension("bak")
 }
 
 /// Resumen de una limpieza.
@@ -292,14 +345,22 @@ fn read_json<T: DeserializeOwned>(path: &Path) -> Result<Option<T>> {
     }
 }
 
-/// Escritura atómica: archivo temporal + renombrado.
+/// Escritura atómica: archivo temporal, volcado a disco y renombrado. Sin el
+/// volcado, un corte de luz puede dejar el archivo final lleno de ceros.
 fn write_json<T: Serialize>(path: &Path, value: &T) -> Result<()> {
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir).map_err(|e| Error::io(dir, e))?;
     }
     let json = serde_json::to_vec_pretty(value).map_err(|e| Error::Config(e.to_string()))?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, json).map_err(|e| Error::io(&tmp, e))?;
+    let mut tmp = path.as_os_str().to_owned();
+    tmp.push(".tmp");
+    let tmp = PathBuf::from(tmp);
+    std::fs::File::create(&tmp)
+        .and_then(|mut f| {
+            f.write_all(&json)?;
+            f.sync_all()
+        })
+        .map_err(|e| Error::io(&tmp, e))?;
     std::fs::rename(&tmp, path).map_err(|e| Error::io(path, e))
 }
 
@@ -337,6 +398,31 @@ mod tests {
         std::fs::write(&f, "{no json").unwrap();
         assert!(Settings::load(&f).is_err());
         assert!(load_history(&f).is_empty());
+    }
+
+    #[test]
+    fn damaged_settings_come_back_from_the_copy() {
+        let dir = tempfile::tempdir().unwrap();
+        let f = dir.path().join("settings.json");
+        assert_eq!(
+            Settings::recover(&f),
+            (Settings::default(), Recovery::NotNeeded)
+        );
+        let s = Settings {
+            exclusions: vec![PathBuf::from(r"C:\keep")],
+            ..Settings::default()
+        };
+        s.save(&f).unwrap();
+        std::fs::write(&f, [0u8; 64]).unwrap();
+        assert_eq!(Settings::recover(&f), (s, Recovery::FromBackup));
+        assert!(dir.path().join("settings.damaged.json").exists());
+        assert_eq!(Settings::recover(&f).1, Recovery::NotNeeded, "reparado");
+        std::fs::write(&f, "{").unwrap();
+
+        std::fs::remove_file(dir.path().join("settings.bak")).unwrap();
+        let (s, r) = Settings::recover(&f);
+        assert!(s.exclusions.is_empty());
+        assert!(matches!(r, Recovery::Lost(_)) && r.notice().is_some());
     }
 
     #[test]

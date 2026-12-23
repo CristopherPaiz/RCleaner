@@ -101,8 +101,13 @@
     position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
     width: 26%; display: flex; flex-direction: column; align-items: center; text-align: center; pointer-events: none;
   }
-  .c-size { font-family: var(--font-display); font-size: clamp(15px, 2.2vw, 22px); font-weight: 600; }
+  .c-size { font-family: var(--font-display); font-size: clamp(12px, 5cqmin, 22px); font-weight: 600; white-space: nowrap; }
   .c-name { max-width: 100%; font-size: 12px; color: var(--text-2); }
   .c-sub { font-size: 11px; }
   .c-up { font-size: 11px; margin-top: 2px; }
+  /* Mapa pequeño: en el centro sólo caben el tamaño y el nombre. */
+  @container (max-height: 300px) or (max-width: 300px) {
+    .c-sub, .c-up { display: none; }
+    .c-name { font-size: 11px; line-height: 1.2; }
+  }
 </style>

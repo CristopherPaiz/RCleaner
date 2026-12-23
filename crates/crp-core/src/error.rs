@@ -14,6 +14,10 @@ pub enum Error {
     #[error("{}", tf("error.protected", &[("path", &.0.display())]))]
     Protected(PathBuf),
 
+    /// Está en las exclusiones del usuario o contiene una.
+    #[error("{}", tf("error.excluded", &[("path", &.0.display())]))]
+    Excluded(PathBuf),
+
     #[error("{}", t("error.requires_admin"))]
     RequiresAdmin,
 

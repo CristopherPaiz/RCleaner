@@ -177,7 +177,7 @@
       },
       "poetry": {
         "name": "Caché de Poetry",
-        "desc": "Paquetes y artefactos descargados por Poetry.",
+        "desc": "Paquetes y artefactos descargados por Poetry. No toca los entornos virtuales.",
         "target": {
           "cache": "Caché de Poetry"
         }
@@ -249,7 +249,7 @@
       },
       "maven": {
         "name": "Repositorio de Maven",
-        "desc": "Dependencias descargadas en ~/.m2/repository.",
+        "desc": "Dependencias descargadas en ~/.m2/repository. Conserva lo que publicaste tú con mvn install.",
         "target": {
           "repo": "Repositorio local de Maven"
         }
@@ -288,7 +288,8 @@
         "desc": "Cada modelo descargado con `ollama pull`. Al borrar se conservan las capas compartidas con otros modelos.",
         "total": "Tamaño total {size}",
         "shared": "{size} compartido con otros modelos",
-        "bad_manifest": "manifiesto ilegible: {path}"
+        "bad_manifest": "manifiesto ilegible: {path}",
+        "unreadable_manifest": "No se puede leer el manifiesto {path}, así que no se sabe qué capas usa ese modelo. No se borra nada para no romperlo; reinstálalo o elimínalo con «ollama rm»."
       },
       "huggingface": {
         "name": "Hugging Face",
@@ -320,7 +321,9 @@
     "mode_exists": "el modo '{id}' ya existe; cambia su id",
     "mode_bad_id": "id inválido: usa minúsculas, números, '-' o '_'",
     "mode_builtin": "'{id}' es un modo incluido",
-    "mode_incomplete": "el modo necesita nombre y al menos un módulo"
+    "mode_incomplete": "el modo necesita nombre y al menos un módulo",
+    "settings_restored": "El archivo de ajustes estaba dañado y se recuperó de la copia de seguridad. Revisa que tus exclusiones estén como las dejaste.",
+    "settings_lost": "No se pudieron leer tus ajustes y no hay copia: tus exclusiones se perdieron. Vuelve a añadirlas antes de limpiar. El archivo dañado se guardó como settings.damaged.json ({error})"
   },
   "error": {
     "io": "E/S en {path}: {error}",
@@ -332,7 +335,8 @@
     "command": "el comando '{program}' falló: {error}",
     "config": "configuración inválida: {error}",
     "not_in_path": "no se encontró en PATH",
-    "not_a_folder": "no es una carpeta"
+    "not_a_folder": "no es una carpeta",
+    "excluded": "{path} está en tus exclusiones o contiene una: no se toca"
   },
   "disk": {
     "small_items_one": "{n} elemento pequeño",
@@ -383,7 +387,17 @@
     "autostart_failed": "No se pudo cambiar el inicio con Windows: {error}",
     "unknown_link": "Enlace desconocido",
     "excluded_path": "{path} está en tus exclusiones",
-    "not_removed": "{path}: no se pudo eliminar por completo"
+    "not_removed": "{path}: no se pudo eliminar por completo",
+    "contains_excluded": "{path} contiene {excluded}, que está en tus exclusiones",
+    "scan_cancelled": "Análisis cancelado",
+    "dupe_changed": "{path} cambió desde la búsqueda: puede que ya no sea un duplicado. Vuelve a buscar.",
+    "dupe_last_copy": "{path} no se borró: la copia que ibas a conservar cambió o ya no existe. Vuelve a buscar.",
+    "busy_deleting": "Hay un borrado en curso. Espera a que termine o deténlo primero.",
+    "quit": {
+      "body": "RCleaner está borrando archivos. Si sales ahora, se detiene y lo que falta se queda sin borrar.",
+      "stop": "Detener y salir",
+      "keep": "Seguir borrando"
+    }
   },
   "ui": {
     "nav": {
@@ -438,7 +452,8 @@
       "modules_one": "{n} módulo",
       "modules_other": "{n} módulos",
       "show_less": "Ver menos",
-      "deleted_forever": "eliminados para siempre"
+      "deleted_forever": "eliminados para siempre",
+      "undo": "Deshacer"
     },
     "age": {
       "today": "hoy",
@@ -485,7 +500,9 @@
       "local_disk": "Disco local",
       "used_of": "{used} usados de {total}",
       "can_free_safe": "{size} se pueden liberar sin riesgo",
-      "other_drives": "Otras unidades"
+      "other_drives": "Otras unidades",
+      "rec_done": "Limpieza terminada: {size} liberados",
+      "rec_done_text": "Mira qué se limpió y si algo se quedó."
     },
     "clean": {
       "title": "Limpieza",
@@ -514,8 +531,10 @@
       "where": "Busca en el disco del sistema y en tus proyectos: {drives}",
       "on_drives": "Por unidad",
       "dism": "Incluir actualizaciones de Windows sustituidas (DISM)",
-      "dism_hint": "Tarda bastante: de 2 a 10 minutos más, y no se puede cancelar a mitad.",
-      "dism_admin": "Tarda bastante (de 2 a 10 minutos más) y necesita administrador."
+      "dism_hint": "Tarda bastante: de 2 a 10 minutos más. La limpieza de esta parte no se puede parar a mitad.",
+      "dism_admin": "Tarda bastante (de 2 a 10 minutos más) y necesita administrador.",
+      "dism_pending": "Las actualizaciones sustituidas de Windows (DISM) aún no se han analizado: tarda varios minutos.",
+      "dism_now": "Analizarlas ahora"
     },
     "results": {
       "select_group": "Seleccionar {name}",
@@ -856,7 +875,13 @@
       "start_manual": "Manual",
       "start_disabled": "Desactivado",
       "apps_on_one": "1 programa activo al iniciar sesión.",
-      "apps_on_other": "{n} programas activos al iniciar sesión."
+      "apps_on_other": "{n} programas activos al iniciar sesión.",
+      "store": "Microsoft Store"
+    },
+    "toast": {
+      "copied": "Copiado",
+      "excluded": "Añadido a exclusiones: no se limpiará ni se borrará",
+      "unexcluded": "Quitado de exclusiones"
     }
   },
   "cli": {
@@ -895,6 +920,7 @@
     "nothing": "Nada que limpiar con esos criterios.",
     "cleaning": "limpiando…",
     "dry_run": "SIMULACIÓN: se liberarían {size}. Repite con --yes para limpiar.",
-    "freed": "Liberado: {size}  ·  omitidos (en uso/sin permiso): {skipped}  ·  {ms} ms"
+    "freed": "Liberado: {size}  ·  omitidos (en uso/sin permiso): {skipped}  ·  {ms} ms",
+    "settings_lost": "No se pudieron leer tus exclusiones, así que no se borra nada. Abre RCleaner, revísalas y guárdalas."
   }
 }

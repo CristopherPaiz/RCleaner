@@ -14,6 +14,7 @@
 
 use anyhow::{Result, bail};
 use clap::{Args, Parser, Subcommand, ValueEnum};
+use crp_core::settings::Recovery;
 use crp_core::{
     CleanOptions, Engine, Finding, ProgressEvent, Risk, ScanContext, ScanReport, modes, t, tf, tn,
 };
@@ -116,13 +117,16 @@ fn size(bytes: u64) -> String {
 
 fn main() -> Result<()> {
     let cli = Cli::parse();
-    let settings =
-        crp_core::Settings::load(&crp_modules::app_paths().settings_file()).unwrap_or_default();
+    let (settings, recovery) =
+        crp_core::Settings::recover(&crp_modules::app_paths().settings_file());
     let lang = settings
         .language
         .or_else(crp_platform::locale::ui_language)
         .unwrap_or_default();
     crp_core::i18n::set_language(&lang);
+    if let Some(notice) = recovery.notice() {
+        eprintln!("! {notice}");
+    }
     let engine = crp_modules::engine();
     match cli.command {
         Command::Info => info(),
@@ -177,6 +181,10 @@ fn main() -> Result<()> {
             only,
             yes,
         } => {
+            // Sin las exclusiones del usuario no se borra nada.
+            if yes && matches!(recovery, Recovery::Lost(_)) {
+                bail!("{}", t("cli.settings_lost"));
+            }
             let ctx = context(&args);
             let report = scan(&engine, &args, &ctx)?;
             let chosen: Vec<Finding> = report
@@ -203,7 +211,7 @@ fn main() -> Result<()> {
 fn space(path: &std::path::Path, top: usize) -> Result<()> {
     use crp_disk::tree::{Kind, ScanOptions, ScanProgress, scan};
     let opts = ScanOptions {
-        exclusions: crp_modules::user_context().exclusions,
+        exclusions: crp_modules::user_context().0.exclusions,
     };
     eprintln!("{}", tf("cli.analyzing", &[("path", &path.display())]));
     let tree = scan(
@@ -252,7 +260,7 @@ fn dupes(paths: Vec<PathBuf>, min_kb: u64, all_dirs: bool, json: bool) -> Result
     use crp_disk::dupes::{DupeOptions, DupeProgress, find};
     let mut opts = DupeOptions::new(paths);
     opts.min_size = min_kb * 1024;
-    opts.exclusions = crp_modules::user_context().exclusions;
+    opts.exclusions = crp_modules::user_context().0.exclusions;
     if all_dirs {
         opts.skip_dirs.clear();
     }
@@ -284,7 +292,7 @@ fn dupes(paths: Vec<PathBuf>, min_kb: u64, all_dirs: bool, json: bool) -> Result
 }
 
 fn info() -> Result<()> {
-    let ctx = crp_modules::user_context();
+    let (ctx, _) = crp_modules::user_context();
     let row = |k: &str, v: &dyn std::fmt::Display| println!("{:<14}: {v}", t(k));
     row(
         "cli.info.settings",
@@ -325,7 +333,7 @@ fn mode_selectors(id: &str) -> Result<Vec<String>> {
 }
 
 fn context(args: &ScanArgs) -> ScanContext {
-    let ctx = crp_modules::user_context();
+    let (ctx, _) = crp_modules::user_context();
     if args.roots.is_empty() {
         ctx
     } else {
@@ -430,7 +438,10 @@ fn clean(
         println!("{}", serde_json::to_string_pretty(&report)?);
         return Ok(());
     }
-    for (f, o) in chosen.iter().zip(&report.outcomes) {
+    for o in &report.outcomes {
+        let Some(f) = chosen.iter().find(|f| f.id == o.finding_id) else {
+            continue;
+        };
         println!("{:>10}  {}", size(o.freed_bytes), f.label);
         for e in o.errors.iter().take(3) {
             println!("            ! {e}");

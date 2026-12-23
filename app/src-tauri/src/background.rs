@@ -46,7 +46,9 @@ fn check(app: &AppHandle, always_notify: bool) {
     };
     let state = app.state::<AppState>();
     let engine = lock(&state.engine).clone();
-    let ctx = crp_modules::system_context().with_settings(&lock(&state.settings));
+    let mut ctx = crp_modules::system_context().with_settings(&lock(&state.settings));
+    // Sin DISM: tarda minutos y sus resultados nunca cuentan como seguros.
+    ctx.component_store = false;
     let selectors = state.default_selectors();
     let report = engine.scan(&selectors, &ctx, &NoProgress);
 

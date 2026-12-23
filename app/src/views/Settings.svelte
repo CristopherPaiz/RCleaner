@@ -9,6 +9,7 @@
   import Modal from "../components/Modal.svelte";
   import DeletionLog from "../components/DeletionLog.svelte";
   import { formatBytes, formatDate } from "../lib/format";
+  import { slide } from "../lib/motion";
   import { onMount } from "svelte";
   import type { BackgroundStatus } from "../lib/api";
 
@@ -21,18 +22,31 @@
   /** Cambio de tamaño del registro pendiente de confirmar (borraría registros). */
   let askLog = $state<{ keep: number; drop: number } | null>(null);
 
+  /** Un desplegable enseña siempre lo guardado: si el cambio se cancela o
+   *  falla, no se queda con lo que se eligió. */
+  function choose(e: Event, saved: string | number, run: (value: string) => void) {
+    const el = e.currentTarget as HTMLSelectElement;
+    const value = el.value;
+    el.value = String(saved);
+    run(value);
+  }
+
   async function setLogSize(keep: number) {
-    const count = await api.deletionsCount();
-    if (count > keep) {
-      askLog = { keep, drop: count - keep };
-      return;
+    try {
+      const count = await api.deletionsCount();
+      if (count > keep) askLog = { keep, drop: count - keep };
+      else await update({ deletion_log: keep });
+    } catch (e) {
+      app.error = String(e);
     }
-    await update({ deletion_log: keep });
   }
 
   async function clearLog() {
-    const count = await api.deletionsCount();
-    askLog = { keep: -1, drop: count };
+    try {
+      askLog = { keep: -1, drop: await api.deletionsCount() };
+    } catch (e) {
+      app.error = String(e);
+    }
   }
 
   async function applyLog() {
@@ -100,7 +114,7 @@
   }
 
   async function saveMode(m: Mode) {
-    await api.saveMode(m);
+    await api.saveMode(m, editor?.editing ? (editor.initial?.id ?? null) : null);
     await app.reloadModes();
     editor = null;
   }
@@ -145,7 +159,7 @@
           class="field"
           value={app.settings.language ?? ""}
           disabled={app.busy}
-          onchange={(e) => app.setLanguage((e.currentTarget as HTMLSelectElement).value || null)}
+          onchange={(e) => choose(e, app.settings.language ?? "", (v) => app.setLanguage(v || null))}
         >
           <option value="">{t("ui.settings.language_system", { name: systemLang })}</option>
           {#each LANGUAGES as l (l.code)}<option value={l.code}>{l.name}</option>{/each}
@@ -192,27 +206,29 @@
         <Switch checked={app.settings.background.enabled} label={t("ui.settings.background_on")} onchange={(v) => setBackground({ enabled: v })} />
       </div>
       {#if app.settings.background.enabled}
-        <div class="item">
-          <span class="grow">{t("ui.settings.every")}</span>
-          <select class="field" value={app.settings.background.every_hours} onchange={(e) => setBackground({ every_hours: Number((e.currentTarget as HTMLSelectElement).value) })}>
-            {#each HOURS as h (h)}<option value={h}>{tn("ui.settings.hours", h)}</option>{/each}
-          </select>
-        </div>
-        <div class="item">
-          <span class="grow">
-            {t("ui.settings.threshold")}
-            <span class="faint block">{t("ui.settings.threshold_hint")}</span>
-          </span>
-          <select class="field" value={app.settings.background.threshold_mb} onchange={(e) => setBackground({ threshold_mb: Number((e.currentTarget as HTMLSelectElement).value) })}>
-            {#each THRESHOLDS as mb (mb)}<option value={mb}>{formatBytes(mb * 1024 * 1024)}</option>{/each}
-          </select>
-        </div>
-        {#if bgStatus}
-          <div class="item faint small">
-            <Icon name="activity" size={14} />
-            {t("ui.settings.last_check", { date: formatDate(bgStatus.timestamp), size: formatBytes(bgStatus.bytes) })}
+        <div class="more" transition:slide>
+          <div class="item">
+            <span class="grow">{t("ui.settings.every")}</span>
+            <select class="field" value={app.settings.background.every_hours} onchange={(e) => choose(e, app.settings.background.every_hours, (v) => setBackground({ every_hours: Number(v) }))}>
+              {#each HOURS as h (h)}<option value={h}>{tn("ui.settings.hours", h)}</option>{/each}
+            </select>
           </div>
-        {/if}
+          <div class="item">
+            <span class="grow">
+              {t("ui.settings.threshold")}
+              <span class="faint block">{t("ui.settings.threshold_hint")}</span>
+            </span>
+            <select class="field" value={app.settings.background.threshold_mb} onchange={(e) => choose(e, app.settings.background.threshold_mb, (v) => setBackground({ threshold_mb: Number(v) }))}>
+              {#each THRESHOLDS as mb (mb)}<option value={mb}>{formatBytes(mb * 1024 * 1024)}</option>{/each}
+            </select>
+          </div>
+          {#if bgStatus}
+            <div class="item faint small">
+              <Icon name="activity" size={14} />
+              {t("ui.settings.last_check", { date: formatDate(bgStatus.timestamp), size: formatBytes(bgStatus.bytes) })}
+            </div>
+          {/if}
+        </div>
       {/if}
     </div>
   </section>
@@ -249,7 +265,7 @@
         <select
           class="field"
           value={app.settings.deletion_log}
-          onchange={(e) => setLogSize(Number((e.currentTarget as HTMLSelectElement).value))}
+          onchange={(e) => choose(e, app.settings.deletion_log, (v) => setLogSize(Number(v)))}
         >
           {#each LOG_SIZES as n (n)}
             <option value={n}>{n === 0 ? t("ui.log.keep_none") : t("ui.log.keep_n", { n: n.toLocaleString(i18n.lang) })}</option>
@@ -313,7 +329,7 @@
         <select
           class="field"
           value={app.settings.default_mode ?? ""}
-          onchange={(e) => update({ default_mode: (e.currentTarget as HTMLSelectElement).value || null })}
+          onchange={(e) => choose(e, app.settings.default_mode ?? "", (v) => update({ default_mode: v || null }))}
         >
           <option value="">{app.modes.find((m) => m.id === "rapido")?.name ?? "—"}</option>
           {#each app.modes.filter((m) => m.id !== "rapido") as m (m.id)}<option value={m.id}>{m.name}</option>{/each}
@@ -445,14 +461,15 @@
 {/if}
 
 <style>
-  .page { flex: 1; min-height: 0; overflow: auto; padding: 4px 32px 40px; display: flex; flex-direction: column; gap: 28px; max-width: 900px; width: 100%; margin: 0 auto; }
+  .page { flex: 1; min-height: 0; overflow: auto; padding: 4px var(--narrow) 40px; display: flex; flex-direction: column; gap: 28px; }
   .page > * { flex-shrink: 0; }
   header h1 { font-size: 28px; margin-bottom: 4px; }
   h2 { font-size: 15px; margin-bottom: 4px; }
   section > h2 { margin-bottom: 10px; }
   .sec-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 16px; margin-bottom: 10px; }
   .sec-head p { font-size: 13px; }
-  .group { display: flex; flex-direction: column; gap: 2px; border-radius: 12px; overflow: hidden; }
+  .group, .more { display: flex; flex-direction: column; gap: 2px; }
+  .group { border-radius: 12px; overflow: hidden; }
   .item {
     display: flex; align-items: center; gap: 12px; padding: 12px 14px; min-height: 52px;
     background: var(--raise); color: var(--text-3);
@@ -475,8 +492,10 @@
   .danger-box p { color: var(--text); }
   .agree { display: flex; gap: 10px; align-items: flex-start; margin-top: 14px; font-size: 13px; cursor: pointer; }
   .btn.danger { background: var(--bad); border: 0; color: #fff; font-weight: 600; }
+  .sec-head .btn { flex-shrink: 0; }
   @media (max-width: 700px) {
     .item { flex-wrap: wrap; }
-    .field { min-width: 0; width: 100%; }
+    .item > .grow { min-width: 55%; }
+    .field { min-width: 0; }
   }
 </style>

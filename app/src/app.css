@@ -34,11 +34,26 @@
   --b: #62d3ff;
 
   --radius: 12px;
+
+  /* Margen lateral de las vistas: se estrecha con la ventana (ver abajo). */
+  --pad: 32px;
+  /* Igual, pero en ventanas muy anchas centra el contenido en 1240 px. */
+  --gutter: max(var(--pad), calc((100% - 1240px) / 2));
+  /* Vistas de lectura (Resumen, Ajustes…): columna de 840 px con la barra de
+     desplazamiento en el borde de la ventana. */
+  --narrow: max(var(--pad), calc((100% - 840px) / 2));
+
+  /* Curva de todo lo que se desplaza: arranca rápido y frena suave. */
+  --ease: cubic-bezier(0.3, 0.9, 0.3, 1);
+
   font-family: var(--font);
   font-size: 14px;
   line-height: 1.45;
   -webkit-font-smoothing: antialiased;
 }
+
+@media (max-width: 900px) { :root { --pad: 20px; } }
+@media (max-width: 680px) { :root { --pad: 14px; } }
 
 /* Tema claro: sigue al sistema salvo que el usuario elija uno en Ajustes
    (data-theme en <html>). */
@@ -89,6 +104,7 @@
 [data-section="clean"] { --a: #10b98a; --b: #7be495; }
 [data-section="space"] { --a: #7c6cff; --b: #d46cf0; }
 [data-section="dupes"] { --a: #ff8f3f; --b: #ff5f7e; }
+[data-section="exclusions"] { --a: #14b8a6; --b: #5eead4; }
 [data-section="startup"] { --a: #e0a816; --b: #f5d76e; }
 [data-section="settings"] { --a: #7d8597; --b: #b9c0cf; }
 [data-section="about"] { --a: #f0567a; --b: #ffb36b; }
@@ -103,6 +119,9 @@ p { margin: 0; }
 .num { font-variant-numeric: tabular-nums; }
 .dim { color: var(--text-2); }
 .faint { color: var(--text-3); }
+/* Foco del teclado: siempre visible y del color de la sección. */
+:focus-visible { outline: 2px solid color-mix(in srgb, var(--a) 75%, var(--text)); outline-offset: 2px; }
+[tabindex="-1"]:focus-visible { outline: 0; }
 .mono { font-family: var(--mono); font-size: 12px; }
 .ellipsis { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 /* Rutas: se recorta el principio, que es lo que menos dice. */
@@ -121,8 +140,10 @@ button { font: inherit; color: inherit; }
   height: 34px; padding: 0 14px; border-radius: 9px;
   border: 1px solid var(--line-2); background: var(--raise);
   color: var(--text); font-weight: 500; cursor: pointer; white-space: nowrap;
-  transition: background 0.12s, border-color 0.12s;
+  transition: background 0.12s, border-color 0.12s, transform 0.12s var(--ease), filter 0.12s, opacity 0.2s;
 }
+.btn:active:not(:disabled) { transform: scale(0.97); }
+.btn svg { transition: transform 0.25s var(--ease); }
 .btn:hover:not(:disabled) { background: var(--raise-2); border-color: var(--line-2); }
 .btn.accent { background: linear-gradient(135deg, var(--a), var(--b)); border: 0; color: #fff; font-weight: 600; }
 .btn.accent:hover:not(:disabled) { filter: brightness(1.08); }
@@ -133,8 +154,10 @@ button { font: inherit; color: inherit; }
 .icon-btn {
   display: inline-grid; place-items: center; width: 30px; height: 30px; border-radius: 8px;
   border: 0; background: transparent; color: var(--text-3); cursor: pointer;
+  transition: background 0.12s, color 0.12s, transform 0.12s var(--ease);
 }
 .icon-btn:hover:not(:disabled) { background: var(--hover); color: var(--text); }
+.icon-btn:active:not(:disabled) { transform: scale(0.88); }
 .link { border: 0; background: none; padding: 0; color: var(--a); cursor: pointer; font: inherit; }
 .link:hover { text-decoration: underline; }
 
@@ -142,23 +165,25 @@ button { font: inherit; color: inherit; }
 .field {
   display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 11px;
   border-radius: 9px; background: var(--raise); border: 1px solid var(--line);
-  color: var(--text-3);
+  color: var(--text-3); transition: border-color 0.15s, box-shadow 0.15s;
 }
-.field:focus-within { border-color: color-mix(in srgb, var(--a) 70%, transparent); }
+.field input:focus-visible, .field select:focus-visible { outline: 0; }
+.field:focus-within { box-shadow: 0 0 0 3px color-mix(in srgb, var(--a) 18%, transparent); border-color: color-mix(in srgb, var(--a) 70%, transparent); }
 .field input, .field select { flex: 1; min-width: 0; border: 0; outline: 0; background: none; color: var(--text); font: inherit; }
 select.field { color: var(--text); appearance: auto; }
 input[type="checkbox"] {
   appearance: none; width: 18px; height: 18px; margin: 0; flex-shrink: 0; cursor: pointer;
   border-radius: 5px; border: 1.5px solid var(--line-2); background: transparent;
-  display: inline-grid; place-items: center; transition: background 0.1s, border-color 0.1s;
+  display: inline-grid; place-items: center; transition: background 0.1s, border-color 0.1s, transform 0.12s var(--ease);
 }
 input[type="checkbox"]:checked, input[type="checkbox"]:indeterminate {
   background: linear-gradient(135deg, var(--a), var(--b)); border-color: transparent;
 }
 input[type="checkbox"]:checked::after {
   content: ""; width: 9px; height: 5px; border: 2px solid #fff; border-top: 0; border-right: 0;
-  transform: translateY(-1px) rotate(-45deg);
+  transform: translateY(-1px) rotate(-45deg); animation: tick 0.18s var(--ease);
 }
+input[type="checkbox"]:active:not(:disabled) { transform: scale(0.88); }
 input[type="checkbox"]:indeterminate::after { content: ""; width: 8px; height: 2px; background: #fff; border-radius: 1px; }
 input[type="checkbox"]:disabled { opacity: 0.35; cursor: default; }
 
@@ -167,6 +192,7 @@ input[type="checkbox"]:disabled { opacity: 0.35; cursor: default; }
 .segmented button {
   height: 30px; padding: 0 14px; border: 0; border-radius: 8px; background: none;
   color: var(--text-2); cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; gap: 7px;
+  transition: background 0.15s, color 0.15s;
 }
 .segmented button:hover:not(.on):not(:disabled) { color: var(--text); background: var(--hover); }
 .segmented button.on { background: var(--raise-2); color: var(--text); font-weight: 600; box-shadow: 0 1px 0 var(--line-2) inset, 0 1px 2px rgb(0 0 0 / 0.25); }
@@ -181,20 +207,27 @@ input[type="checkbox"]:disabled { opacity: 0.35; cursor: default; }
 /* ── Diálogos ────────────────────────────────────────────────────────────── */
 .backdrop {
   position: fixed; inset: 0; z-index: 20; display: grid; place-items: center;
-  background: rgb(0 0 0 / 0.5); backdrop-filter: blur(3px); animation: fade 0.12s ease-out;
+  background: rgb(0 0 0 / 0.5); backdrop-filter: blur(3px);
 }
 .dialog {
   width: min(500px, 92vw); max-height: 88vh; display: flex; flex-direction: column;
   background: var(--raise); border: 1px solid var(--line-2); border-radius: 16px;
-  padding: 24px; box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.6); animation: pop 0.16s ease-out;
+  padding: 24px; box-shadow: 0 30px 80px -20px rgb(0 0 0 / 0.6);
 }
 .dialog.wide { width: min(760px, 94vw); }
 .dialog h2 { font-size: 20px; margin-bottom: 8px; }
-.dialog .buttons { display: flex; justify-content: flex-end; gap: 8px; margin-top: 22px; }
+.dialog .buttons { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; margin-top: 22px; }
+@media (max-height: 560px), (max-width: 560px) {
+  .dialog { max-height: 94vh; padding: 18px; }
+  .dialog .buttons { margin-top: 14px; }
+}
 
 @keyframes fade { from { opacity: 0; } }
 @keyframes pop { from { opacity: 0; transform: scale(0.97) translateY(6px); } }
 @keyframes spin { to { transform: rotate(360deg); } }
+@keyframes tick { from { opacity: 0; transform: translateY(-1px) rotate(-45deg) scale(0.4); } }
+/* Barras que crecen desde cero al aparecer. */
+@keyframes fill { from { transform: scaleX(0); } }
 @keyframes rise { from { opacity: 0; transform: translateY(8px); } }
 
 @media (prefers-reduced-motion: reduce) {

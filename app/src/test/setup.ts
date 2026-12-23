@@ -16,6 +16,15 @@ globalThis.ResizeObserver ??= class {
   unobserve() {}
   disconnect() {}
 };
+globalThis.matchMedia ??= (media: string) =>
+  ({ media, matches: false, addEventListener() {}, removeEventListener() {} }) as unknown as MediaQueryList;
+// Las animaciones de Svelte acaban al momento.
+Element.prototype.animate ??= function () {
+  const a = { onfinish: null as null | (() => void), cancel() {}, currentTime: 0, startTime: 0, playState: "finished", effect: null };
+  queueMicrotask(() => a.onfinish?.());
+  return a as unknown as Animation;
+};
+Element.prototype.getAnimations ??= () => [];
 Element.prototype.scrollIntoView ??= function () {};
 
 afterEach(() => tauri.reset());

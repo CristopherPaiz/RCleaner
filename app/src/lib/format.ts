@@ -9,15 +9,16 @@ export function formatBytes(bytes: number): string {
   return `${v} ${u}`;
 }
 
-/** Valor y unidad por separado (para cifras grandes con la unidad en pequeño). */
-export function splitBytes(bytes: number): [string, string] {
-  let v = bytes;
+/**
+ * Valor y unidad por separado (para cifras grandes con la unidad en pequeño).
+ * Con `like`, en la unidad de ese otro tamaño: al contar de 0 a 3 GB se ve
+ * siempre en GB, sin pasar por B, KB y MB.
+ */
+export function splitBytes(bytes: number, like = bytes): [string, string] {
   let i = 0;
-  while (v >= 1024 && i < UNITS.length - 1) {
-    v /= 1024;
-    i++;
-  }
-  if (i === 0) return [String(bytes), "B"];
+  for (let x = like; x >= 1024 && i < UNITS.length - 1; x /= 1024) i++;
+  if (i === 0) return [String(Math.round(bytes)), "B"];
+  const v = bytes / 1024 ** i;
   return [v.toLocaleString(i18n.lang, { maximumFractionDigits: v >= 100 ? 0 : 1 }), UNITS[i]];
 }
 

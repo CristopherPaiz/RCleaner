@@ -13,6 +13,74 @@ Sections: `Added`, `Changed`, `Fixed`, `Removed`, `Security`.
 
 ## [Unreleased]
 
+### Added
+
+- **Startup** now lists Microsoft Store apps too, and turns them on or off
+  like Task Manager does.
+- **Steam** libraries on other drives are found (shader cache).
+- A short message confirms things you can't see happen (path copied, folder
+  excluded), with **Undo** for exclusions.
+- Keyboard: Ctrl+1…6 opens each section and Ctrl+F jumps to the filter. Focus
+  is always visible and stays inside the open dialog.
+- If you quit while something is being deleted, RCleaner asks first and stops
+  cleanly instead of leaving it halfway.
+
+### Changed
+
+- **The window always opens centered**, at its normal size or smaller if the
+  screen is small. It no longer remembers where you left it.
+- **The interface adapts to small and short windows** (down to 640 × 460) and
+  to very wide ones: narrower menu, smaller buttons, rearranged lists.
+- New micro-animations: the menu highlight slides between sections, figures
+  count up, lists unfold, dialogs and notices ease in and out. All of them are
+  off when Windows' animation effects are off.
+- Download caches (pip, uv, Poetry, npm, Yarn, Bun, Go, NuGet) are now
+  **Moderate** and no longer preselected: they don't come back without
+  downloading again.
+- The automatic check on Overview never runs the slow DISM analysis. Cleanup
+  tells you when it's still pending, and that analysis can now be stopped.
+- `node_modules` made of hard links (pnpm, Bun, uv) show the space you would
+  really get back.
+- Overview highlights the drive Windows is on, even when it isn't C:.
+
+### Fixed
+
+- **Exclusions** are checked again at the moment of deleting, in every section.
+  A folder that contains an excluded one can't be deleted, and excluding a
+  folder also unmarks what's inside it.
+- **Damaged settings** no longer silently reset your exclusions: the last good
+  copy is restored, or you're told that it couldn't be. `rcl clean --yes`
+  refuses to run in the second case.
+- Poetry's virtual environments and Maven artifacts you built yourself were
+  offered as if they were download caches.
+- Folders moved to another drive or to OneDrive (Documents, Desktop…) are now
+  protected like the originals, and so are the folders that contain them.
+- Stopping a cleanup left some items running, or listed as cleaned when they
+  hadn't been touched.
+- Duplicates checks each file again before deleting it: one that changed since
+  the search, or that turns out to be the last copy, is kept.
+- Ollama: nothing is deleted if a model's manifest can't be read (its layers
+  could belong to another model).
+- Previous Windows: links inside `Windows.old` are removed before changing
+  permissions, so folders outside it are never affected.
+- A custom mode could overwrite another one with the same name.
+- Space: starting an analysis while another was running could show the wrong
+  drive. "See all drives" and "New search" (Duplicates) no longer bring back
+  the old result.
+- Overview kept offering what had just been cleaned, and "Check again" only
+  refreshed part of the page.
+- Settings: canceling the change of the deletion log size left the menu
+  showing the new value.
+- Pressing F5 or Ctrl+R reloaded the window and lost what was on screen.
+- No more black flash when opening the window with the light theme.
+- Recently installed or copied files were treated as old because of their
+  original date.
+
+### Security
+
+- Windows tools (DISM, icacls, sc, schtasks, PowerShell, Explorer) are run by
+  their full path, never from the current folder.
+
 ## [0.1.6] - 2026-11-27
 
 ### Changed

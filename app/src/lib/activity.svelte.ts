@@ -2,6 +2,8 @@
 // Duplicados). Se alimenta de los eventos `crp://now` y `crp://delete`.
 
 import type { DeleteProgress } from "./api";
+import { t } from "./i18n.svelte";
+import { toasts } from "./toast.svelte";
 
 class Activity {
   /** Ruta que se está eliminando (o `null`). */
@@ -26,6 +28,7 @@ export const activity = new Activity();
 export async function copyText(text: string) {
   try {
     await navigator.clipboard.writeText(text);
+    toasts.show(t("ui.toast.copied"), { icon: "copy" });
   } catch {
     /* sin portapapeles: nada que hacer */
   }

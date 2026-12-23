@@ -9,7 +9,7 @@ use crate::commands::{log_deletions, now_ticker};
 use crate::state::{AppState, lock};
 use crp_core::settings::unix_now;
 use crp_core::{CancelToken, DeletionRecord, Env, Settings, path_within, safety, t, tf};
-use crp_disk::dupes::{DupeOptions, DupeProgress, DupeReport, find};
+use crp_disk::dupes::{DupeOptions, DupeProgress, DupeReport, Stale, find};
 use crp_disk::protect;
 use crp_disk::tree::{
     Crumb, Entry, FileEntry, NodeId, ScanOptions, ScanProgress, Summary, Treemap, ViewNode, scan,
@@ -57,6 +57,13 @@ fn deletable(path: &Path, system: bool, env: &Env, settings: &Settings) -> Resul
     if settings.exclusions.iter().any(|e| path_within(path, e)) {
         return Err(tf("app.excluded_path", &[("path", &path.display())]));
     }
+    // Borrar la carpeta de fuera se llevaría la excluida.
+    if let Some(e) = settings.exclusions.iter().find(|e| path_within(e, path)) {
+        return Err(tf(
+            "app.contains_excluded",
+            &[("path", &path.display()), ("excluded", &e.display())],
+        ));
+    }
     if settings.allow_system {
         return Ok(());
     }
@@ -87,15 +94,23 @@ struct DeleteProgress {
     current: Option<PathBuf>,
 }
 
-/// Elimina `paths` (papelera o definitivo) emitiendo el progreso. Devuelve,
-/// por ruta, los bytes liberados que se conocen (sólo en borrado definitivo)
-/// o el error. Se detiene si se cancela `token`.
+/// Qué pasó con una ruta al eliminarla.
+struct Deleted {
+    path: PathBuf,
+    /// Bytes que se sabe que se liberaron (sólo en borrado definitivo).
+    freed: u64,
+    /// `None` = ya no existe.
+    error: Option<String>,
+}
+
+/// Elimina `paths` (papelera o definitivo) emitiendo el progreso. Se detiene
+/// si se cancela `token`; lo que no llegó a tocar no sale en el resultado.
 fn delete_all(
     app: &AppHandle,
     paths: Vec<PathBuf>,
     permanent: bool,
     token: &CancelToken,
-) -> Vec<(PathBuf, Result<u64, String>)> {
+) -> Vec<Deleted> {
     let total = paths.len();
     let emit = |done: usize, current: Option<&PathBuf>| {
         let _ = app.emit(
@@ -107,24 +122,14 @@ fn delete_all(
             },
         );
     };
-    let mut out = Vec::with_capacity(total);
+    let mut out: Vec<Deleted> = Vec::with_capacity(total);
     if permanent {
         for (i, path) in paths.into_iter().enumerate() {
             if token.is_cancelled() {
                 break;
             }
             emit(i, Some(&path));
-            let stats = crp_core::fsutil::delete_path(&path, token);
-            let r = if path.exists() {
-                Err(stats
-                    .errors
-                    .first()
-                    .cloned()
-                    .unwrap_or_else(|| tf("app.not_removed", &[("path", &path.display())])))
-            } else {
-                Ok(stats.freed)
-            };
-            out.push((path, r));
+            out.push(delete_forever(path, token));
         }
     } else {
         for chunk in paths.chunks(RECYCLE_CHUNK) {
@@ -133,11 +138,33 @@ fn delete_all(
             }
             emit(out.len(), chunk.first());
             token.set_current(&chunk[0]);
-            out.extend(recycle(chunk).into_iter().map(|(p, r)| (p, r.map(|()| 0))));
+            out.extend(recycle(chunk).into_iter().map(|(path, r)| Deleted {
+                error: r.err().or_else(|| still_there(&path)),
+                path,
+                freed: 0,
+            }));
         }
     }
     emit(out.len(), None);
     out
+}
+
+fn delete_forever(path: PathBuf, token: &CancelToken) -> Deleted {
+    let stats = crp_core::fsutil::delete_path(&path, token);
+    let error =
+        still_there(&path).map(|generic| stats.errors.into_iter().next().unwrap_or(generic));
+    Deleted {
+        path,
+        freed: stats.freed,
+        error,
+    }
+}
+
+/// Mensaje si la ruta sigue en el disco.
+fn still_there(path: &Path) -> Option<String> {
+    std::fs::symlink_metadata(path)
+        .is_ok()
+        .then(|| tf("app.not_removed", &[("path", &path.display())]))
 }
 
 /// Manda a la papelera; si el lote falla, reintenta de uno en uno para saber cuáles.
@@ -171,7 +198,8 @@ pub fn open_in_explorer(path: &Path) -> CmdResult<()> {
     } else {
         format!("/select,{quoted}")
     };
-    std::process::Command::new("explorer.exe")
+    // Ruta completa: nunca un `explorer.exe` de otra carpeta.
+    std::process::Command::new(Env::from_system().windows_dir.join("explorer.exe"))
         .raw_arg(arg)
         .spawn()
         .map_err(err)?;
@@ -200,7 +228,8 @@ pub async fn disk_scan(
         return Err(t("app.bad_path"));
     }
     let _busy = state.busy();
-    let cancel = AppState::fresh_token(&state.disk_cancel);
+    let cancel = AppState::restart_token(&state.disk_cancel);
+    let current = cancel.clone();
     // Las exclusiones sí se recorren (cuentan en el espacio): se marcan en la
     // lista y no se pueden eliminar.
     let opts = ScanOptions::default();
@@ -217,7 +246,13 @@ pub async fn disk_scan(
         _ => e.to_string(),
     })?;
     let summary = tree.summary().clone();
-    *lock(&state.disk) = Some(tree);
+    let mut disk = lock(&state.disk);
+    // Si mientras tanto se pidió otro análisis, éste ya no vale: reemplazar el
+    // árbol haría que los ids que ve la UI apunten a otros archivos.
+    if current.is_cancelled() {
+        return Err(t("app.scan_cancelled"));
+    }
+    *disk = Some(tree);
     Ok(summary)
 }
 
@@ -349,7 +384,7 @@ pub async fn disk_delete(
     targets.retain(|(_, p)| !all.iter().any(|o| o != p && path_within(p, o)));
 
     let paths: Vec<PathBuf> = targets.iter().map(|(_, p)| p.clone()).collect();
-    let _busy = state.busy();
+    let _busy = state.busy_deleting();
     let token = AppState::fresh_token(&state.delete_cancel);
     let ticker = now_ticker(app.clone(), token.clone());
     let outcomes =
@@ -363,29 +398,26 @@ pub async fn disk_delete(
     {
         let mut guard = lock(&state.disk);
         let tree = guard.as_mut().ok_or_else(|| t("app.analysis_dropped"))?;
-        for ((id, _), (path, r)) in targets.into_iter().zip(outcomes) {
-            match r {
-                Ok(_) if !path.exists() => {
-                    let bytes = tree.remove(id).unwrap_or(0);
-                    result.freed_bytes += bytes;
-                    result.removed += 1;
-                    result.removed_paths.push(path.clone());
-                    records.push(DeletionRecord {
-                        timestamp: now,
-                        source: "space".into(),
-                        path,
-                        bytes,
-                        permanent,
-                    });
-                }
-                Ok(freed) => {
-                    result.freed_bytes += freed;
-                    result
-                        .errors
-                        .push(tf("app.not_removed", &[("path", &path.display())]));
-                }
-                Err(e) => result.errors.push(e),
+        for ((id, _), d) in targets.into_iter().zip(outcomes) {
+            let bytes = if d.error.is_none() {
+                result.removed += 1;
+                result.removed_paths.push(d.path.clone());
+                tree.remove(id).unwrap_or(0)
+            } else {
+                // A medias: el árbol se queda sólo con lo que sigue ahí.
+                tree.prune_missing(id).max(d.freed)
+            };
+            result.freed_bytes += bytes;
+            if d.error.is_none() || bytes > 0 {
+                records.push(DeletionRecord {
+                    timestamp: now,
+                    source: "space".into(),
+                    path: d.path,
+                    bytes,
+                    permanent,
+                });
             }
+            result.errors.extend(d.error);
         }
     }
     log_deletions(&state, &records);
@@ -416,7 +448,8 @@ pub async fn dupes_scan(
         opts.skip_dirs.clear();
     }
     let _busy = state.busy();
-    let cancel = AppState::fresh_token(&state.dupes_cancel);
+    let cancel = AppState::restart_token(&state.dupes_cancel);
+    let current = cancel.clone();
     let report = tauri::async_runtime::spawn_blocking(move || {
         let progress = move |p: DupeProgress| {
             let _ = app.emit(DUPES_EVENT, p);
@@ -428,7 +461,11 @@ pub async fn dupes_scan(
     .map_err(err)?
     .ok_or_else(|| t("app.search_cancelled"))?;
 
-    *lock(&state.dupes) = Some(report.clone());
+    let mut slot = lock(&state.dupes);
+    if current.is_cancelled() {
+        return Err(t("app.search_cancelled"));
+    }
+    *slot = Some(report.clone());
     Ok(report)
 }
 
@@ -470,7 +507,18 @@ pub async fn dupes_delete(
             let (g, f) = rep.find(id).ok_or_else(|| t("app.file_gone"))?;
             *per_group.entry(g).or_default() += 1;
             let system = std::fs::symlink_metadata(&f.path).is_ok_and(|m| is_system(&m));
-            match deletable(&f.path, system, &env, &settings) {
+            let checked = deletable(&f.path, system, &env, &settings).and_then(|()| {
+                // El informe es de cuando se buscó: comprobar en el disco que
+                // queda otra copia intacta.
+                rep.check_before_delete(id, &wanted).map_err(|s| {
+                    let key = match s {
+                        Stale::Changed => "app.dupe_changed",
+                        Stale::LastCopy => "app.dupe_last_copy",
+                    };
+                    tf(key, &[("path", &f.path.display())])
+                })
+            });
+            match checked {
                 Ok(()) => targets.push((id, f.path.clone(), rep.groups[g].size)),
                 Err(e) => result.errors.push(e),
             }
@@ -484,36 +532,34 @@ pub async fn dupes_delete(
     }
 
     let paths: Vec<PathBuf> = targets.iter().map(|(_, p, _)| p.clone()).collect();
-    let _busy = state.busy();
+    let _busy = state.busy_deleting();
     let token = AppState::fresh_token(&state.delete_cancel);
+    let ticker = now_ticker(app.clone(), token.clone());
     let outcomes =
         tauri::async_runtime::spawn_blocking(move || delete_all(&app, paths, permanent, &token))
-            .await
-            .map_err(err)?;
+            .await;
+    ticker.store(false, Ordering::Relaxed);
+    let outcomes = outcomes.map_err(err)?;
 
     let now = unix_now();
     let mut records = Vec::new();
     let mut removed = HashSet::new();
-    for ((id, _, size), (path, r)) in targets.into_iter().zip(outcomes) {
-        match r {
-            Ok(_) if !path.exists() => {
-                removed.insert(id);
-                result.freed_bytes += size;
-                result.removed += 1;
-                result.removed_paths.push(path.clone());
-                records.push(DeletionRecord {
-                    timestamp: now,
-                    source: "dupes".into(),
-                    path,
-                    bytes: size,
-                    permanent,
-                });
-            }
-            Ok(_) => result
-                .errors
-                .push(tf("app.not_removed", &[("path", &path.display())])),
-            Err(e) => result.errors.push(e),
+    for ((id, _, size), d) in targets.into_iter().zip(outcomes) {
+        if let Some(e) = d.error {
+            result.errors.push(e);
+            continue;
         }
+        removed.insert(id);
+        result.freed_bytes += size;
+        result.removed += 1;
+        result.removed_paths.push(d.path.clone());
+        records.push(DeletionRecord {
+            timestamp: now,
+            source: "dupes".into(),
+            path: d.path,
+            bytes: size,
+            permanent,
+        });
     }
     if let Some(rep) = lock(&state.dupes).as_mut() {
         rep.forget(&removed);
@@ -526,4 +572,47 @@ pub async fn dupes_delete(
 #[tauri::command]
 pub fn dupes_report(state: State<'_, AppState>) -> Option<DupeReport> {
     lock(&state.dupes).clone()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn excluded_folders_and_their_parents_are_not_deletable() {
+        let env = Env::sandbox(Path::new(r"C:\sb"));
+        let settings = Settings {
+            exclusions: vec![r"D:\Fotos\2020".into()],
+            ..Default::default()
+        };
+        let ok = |p: &str| deletable(Path::new(p), false, &env, &settings).is_ok();
+        assert!(!ok(r"D:\Fotos\2020"));
+        assert!(!ok(r"D:\Fotos\2020\enero"));
+        assert!(!ok(r"D:\Fotos"), "se llevaría la excluida");
+        assert!(ok(r"D:\Fotos\2021"));
+    }
+
+    #[test]
+    fn partial_deletions_report_what_was_freed() {
+        let d = tempfile::tempdir().unwrap();
+        let dir = d.path().join("x");
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("a"), [0u8; 30]).unwrap();
+        std::fs::write(dir.join("b"), [0u8; 5]).unwrap();
+        // Abierto sin compartir: Windows no deja borrarlo.
+        let open = {
+            use std::os::windows::fs::OpenOptionsExt;
+            std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(dir.join("b"))
+                .unwrap()
+        };
+        let r = delete_forever(dir.clone(), &CancelToken::new());
+        assert_eq!(r.freed, 30);
+        assert!(r.error.is_some());
+        drop(open);
+        let r = delete_forever(dir, &CancelToken::new());
+        assert!(r.error.is_none() && r.freed == 5);
+    }
 }

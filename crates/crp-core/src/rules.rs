@@ -40,6 +40,10 @@ pub struct Target {
     pub requires_admin: Option<bool>,
     pub detail: Option<String>,
     pub age_days: Option<u64>,
+    /// Rutas que no se miden ni se borran aunque estén dentro de `roots`.
+    pub keep: Vec<PathBuf>,
+    /// Los archivos pueden ser enlaces duros (ver [`EntryFilter::hardlinks`]).
+    pub hardlinks: bool,
 }
 
 impl Target {
@@ -53,6 +57,8 @@ impl Target {
             requires_admin: None,
             detail: None,
             age_days: None,
+            keep: Vec::new(),
+            hardlinks: false,
         }
     }
 
@@ -85,7 +91,7 @@ impl Target {
         self
     }
 
-    /// Sólo archivos modificados hace al menos `hours` horas.
+    /// Sólo archivos creados y modificados hace al menos `hours` horas.
     pub fn older_than_hours(mut self, hours: u64) -> Self {
         if let Some(f) = self.filter_mut() {
             f.min_age_secs = Some(hours * 3600);
@@ -97,6 +103,18 @@ impl Target {
         if let Some(f) = self.filter_mut() {
             f.max_depth = Some(depth);
         }
+        self
+    }
+
+    /// Al vaciar una carpeta, respeta estas rutas de dentro.
+    pub fn keep(mut self, paths: Vec<PathBuf>) -> Self {
+        self.keep = paths;
+        self
+    }
+
+    /// Contar sólo lo que se libera de verdad cuando hay enlaces duros.
+    pub fn hardlinks(mut self) -> Self {
+        self.hardlinks = true;
         self
     }
 
@@ -138,7 +156,7 @@ impl Target {
             .into_iter()
             .filter(|r| !ctx.is_excluded(r))
             .filter(|r| match self.kind {
-                TargetKind::Paths => !ex.iter().any(|e| path_within(e, r)),
+                TargetKind::Paths => !ctx.contains_exclusion(r),
                 TargetKind::Contents(_) => true,
             })
             .collect();
@@ -148,15 +166,17 @@ impl Target {
         if let TargetKind::Contents(f) = &mut self.kind {
             f.exclude = ex
                 .iter()
+                .chain(&self.keep)
                 .filter(|e| roots.iter().any(|r| path_within(e, r)))
                 .cloned()
                 .collect();
+            f.hardlinks = self.hardlinks;
         }
         let mut stats = Stats::default();
         for root in &roots {
             stats += match &self.kind {
                 TargetKind::Contents(f) => fsutil::measure_contents(root, f, &ctx.cancel),
-                TargetKind::Paths => fsutil::measure_path(root, &ctx.cancel),
+                TargetKind::Paths => fsutil::measure_tree(root, self.hardlinks, &ctx.cancel),
             };
         }
         if stats.items == 0 {
@@ -170,6 +190,7 @@ impl Target {
             },
             TargetKind::Paths => Action::DeletePaths {
                 paths: roots.clone(),
+                hardlinks: self.hardlinks,
             },
         };
         Some(Finding {

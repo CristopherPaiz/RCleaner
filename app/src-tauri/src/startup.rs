@@ -95,6 +95,7 @@ fn display_name(e: &StartupEntry) -> String {
             .file_stem()
             .map(|s| s.to_string_lossy().into_owned())
             .unwrap_or_else(|| e.name.clone()),
+        Source::Store => e.display.clone().unwrap_or_else(|| e.name.clone()),
         _ => e.name.clone(),
     }
 }
@@ -151,8 +152,9 @@ struct RawTask {
     author: Option<String>,
     exe: Option<String>,
     args: Option<String>,
+    /// Con una tarea sin disparadores, PowerShell da `[null]`.
     #[serde(default)]
-    triggers: Vec<String>,
+    triggers: Vec<Option<String>>,
 }
 
 #[derive(Serialize)]
@@ -197,6 +199,18 @@ fn trigger_kind(class: &str) -> &'static str {
     }
 }
 
+/// Tipos de disparador sin repetir, en el orden en que aparecen.
+fn trigger_kinds(classes: &[Option<String>]) -> Vec<String> {
+    let mut out: Vec<String> = Vec::new();
+    for c in classes.iter().flatten() {
+        let kind = trigger_kind(c);
+        if !out.iter().any(|k| k == kind) {
+            out.push(kind.to_owned());
+        }
+    }
+    out
+}
+
 #[tauri::command]
 pub async fn startup_tasks() -> CmdResult<Vec<TaskItem>> {
     let raw: Vec<RawTask> = tauri::async_runtime::spawn_blocking(|| powershell(TASKS_PS))
@@ -206,12 +220,7 @@ pub async fn startup_tasks() -> CmdResult<Vec<TaskItem>> {
         .into_iter()
         .map(|r| {
             let state = r.state.unwrap_or_default().to_ascii_lowercase();
-            let mut triggers: Vec<String> = r
-                .triggers
-                .iter()
-                .map(|c| trigger_kind(c).to_owned())
-                .collect();
-            triggers.dedup();
+            let triggers = trigger_kinds(&r.triggers);
             TaskItem {
                 id: format!("{}{}", r.path, r.name),
                 folder: r.path.trim_matches('\\').to_owned(),
@@ -330,6 +339,18 @@ pub async fn set_service_start(name: String, start: String) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tasks_without_or_with_repeated_triggers() {
+        let raw: Vec<RawTask> = serde_json::from_str(
+            r#"[{"name":"a","path":"\\","triggers":[null]},
+                {"name":"b","path":"\\","triggers":["MSFT_TaskLogonTrigger","MSFT_TaskDailyTrigger","MSFT_TaskLogonTrigger"]},
+                {"name":"c","path":"\\"}]"#,
+        )
+        .unwrap();
+        let kinds: Vec<_> = raw.iter().map(|r| trigger_kinds(&r.triggers)).collect();
+        assert_eq!(kinds, [vec![], vec!["logon", "schedule"], vec![]]);
+    }
 
     #[test]
     fn classifies_triggers_and_windows_services() {

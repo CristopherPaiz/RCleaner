@@ -4,7 +4,9 @@
   import { api, type DupeGroup } from "../lib/api";
   import { app } from "../lib/app.svelte";
   import { dupes, MIN_SIZES, type KeepRule } from "../lib/dupes.svelte";
-  import { fileIcon, formatBytes, formatCount, formatDate, splitBytes, splitPath } from "../lib/format";
+  import { fileIcon, formatBytes, formatDate, splitPath } from "../lib/format";
+  import Amount from "../components/Amount.svelte";
+  import { slide } from "../lib/motion";
   import Glyph from "../components/Glyph.svelte";
   import OrbButton from "../components/OrbButton.svelte";
   import ActionButton from "../components/ActionButton.svelte";
@@ -42,7 +44,6 @@
     const all = dupes.report?.groups ?? [];
     return q ? all.filter((g) => g.files.some((f) => f.path.toLowerCase().includes(q))) : all;
   });
-  const wasted = $derived(splitBytes(dupes.report?.wasted_bytes ?? 0));
   const hashing = $derived(dupes.progress.phase === "hashing" ? dupes.progress : null);
   const percent = $derived(hashing && hashing.total ? Math.round((hashing.done / hashing.total) * 100) : 0);
 
@@ -125,7 +126,7 @@
       <div class="setup">
         <div class="roots">
           {#each dupes.roots as r (r)}
-            <div class="root">
+            <div class="root" transition:slide>
               <Icon name="folder" size={16} />
               <span class="ellipsis">{r}</span>
               <button class="icon-btn" title={t("ui.common.remove")} onclick={() => (dupes.roots = dupes.roots.filter((x) => x !== r))}>
@@ -154,7 +155,7 @@
 {:else if dupes.report}
   <header class="results-head">
     <div>
-      <div class="hero-num num">{wasted[0]}<span class="unit">{wasted[1]}</span></div>
+      <div class="hero-num"><Amount bytes={dupes.report.wasted_bytes} from={0} duration={700} /></div>
       <p class="dim">
         {t("ui.dupes.summary", { groups: tn("ui.dupes.groups", dupes.report.groups.length), files: tn("ui.dupes.files_checked", dupes.report.files_scanned) })}
       </p>
@@ -237,7 +238,7 @@
 <style>
   .stage {
     flex: 1; display: flex; flex-direction: column; align-items: center; justify-content: safe center;
-    gap: 10px; padding: 0 32px 40px; text-align: center; min-height: 0; overflow: auto;
+    gap: 10px; padding: 0 var(--pad) 40px; text-align: center; min-height: 0; overflow: auto;
   }
   .stage > * { flex-shrink: 0; }
   .stage h1 { font-size: 30px; margin-top: 26px; }
@@ -257,14 +258,13 @@
   .check { display: flex; align-items: center; gap: 10px; font-size: 13px; cursor: pointer; }
 
   .hero-num { font-family: var(--font-display); font-size: 46px; font-weight: 600; letter-spacing: -0.02em; line-height: 1.05; }
-  .unit { font-size: 0.45em; font-weight: 500; color: var(--text-2); margin-left: 6px; letter-spacing: 0; }
-  .results-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 24px; padding: 4px 32px 10px; flex-wrap: wrap; }
+  .results-head { display: flex; justify-content: space-between; align-items: flex-end; gap: 12px 24px; padding: 4px var(--gutter) 10px; flex-wrap: wrap; }
   .search { width: 240px; }
-  .subbar { display: flex; align-items: center; gap: 8px; padding: 0 32px 8px; flex-wrap: wrap; font-size: 13px; }
+  .subbar { display: flex; align-items: center; gap: 8px; padding: 0 var(--gutter) 8px; flex-wrap: wrap; font-size: 13px; }
   .rule { height: 30px; padding: 0 8px; }
   .note { margin-left: auto; font-size: 12px; }
 
-  .list { flex: 1; overflow: auto; padding: 0 32px 12px; }
+  .list { flex: 1; min-height: 0; overflow: auto; padding: 0 var(--gutter) 12px; }
   section { padding: 12px 0 8px; border-bottom: 1px solid var(--line); animation: rise 0.25s ease-out backwards; }
   .g-head { display: flex; align-items: center; gap: 12px; padding: 0 8px 6px; }
   .g-ic {
@@ -274,7 +274,7 @@
   .g-title { flex: 1; font-weight: 600; }
   .row {
     display: grid; grid-template-columns: 18px minmax(0, 1fr) 90px 150px 30px; gap: 12px; align-items: center;
-    padding: 5px 8px 5px 52px; border-radius: 8px; font-size: 13px;
+    padding: 5px 8px 5px 52px; border-radius: 8px; font-size: 13px; transition: background 0.12s;
   }
   .row:hover { background: var(--hover); }
   .p { display: flex; min-width: 0; white-space: nowrap; }
@@ -290,4 +290,22 @@
   .sel strong { font-size: 16px; }
   .sel span { font-size: 12px; }
   .ok { color: var(--ok); }
+
+  @media (max-width: 900px) {
+    .row { grid-template-columns: 18px minmax(0, 1fr) auto 30px; padding-left: 14px; }
+    .date { display: none; }
+  }
+  @media (max-width: 680px), (max-height: 600px) {
+    .results-head .hero-num { font-size: 32px; }
+  }
+  @media (max-width: 680px) {
+    .search { width: 100%; }
+    .note { margin-left: 0; }
+  }
+  @media (max-height: 760px) {
+    .stage { padding-bottom: 16px; gap: 7px; }
+    .stage h1 { font-size: 26px; margin-top: 14px; }
+    .setup { margin-top: 12px; gap: 12px; }
+    .root { padding-top: 7px; padding-bottom: 7px; }
+  }
 </style>

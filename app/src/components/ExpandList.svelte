@@ -2,6 +2,7 @@
   // Lista corta con "y N más" que se puede pulsar para ver todo.
   import type { Snippet } from "svelte";
   import { t } from "../lib/i18n.svelte";
+  import { fade } from "../lib/motion";
 
   interface Props {
     items: T[];
@@ -18,7 +19,7 @@
 
 <ul class="xl" class:all style:max-height={all ? `${maxHeight}px` : undefined}>
   {#each shown as item, i (i)}
-    <li>{@render row(item)}</li>
+    <li in:fade={{ duration: i < limit ? 0 : 160 }}>{@render row(item)}</li>
   {/each}
 </ul>
 {#if items.length > limit}

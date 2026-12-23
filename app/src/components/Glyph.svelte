@@ -35,6 +35,14 @@
     animation: rise 0.35s ease-out;
   }
   .success .tile { --a: #10b98a; --b: #7be495; }
+  /* Terminado: la marca se dibuja y una onda sale de la baldosa. */
+  .success .tile :global(path) { stroke-dasharray: 30; animation: draw 0.5s 0.18s var(--ease) backwards; }
+  .success::after {
+    content: ""; position: absolute; inset: 0; border-radius: 30%; pointer-events: none; opacity: 0;
+    border: 2px solid #3ddc97; animation: burst 0.9s 0.15s ease-out;
+  }
+  @keyframes draw { from { stroke-dashoffset: 30; } }
+  @keyframes burst { from { opacity: 0.8; transform: scale(1); } to { opacity: 0; transform: scale(1.5); } }
   .busy .tile { transform: scale(0.84); transition: transform 0.3s; }
   .ring {
     position: absolute; inset: -4%; border-radius: 50%;

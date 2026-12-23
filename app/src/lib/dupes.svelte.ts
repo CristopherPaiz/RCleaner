@@ -16,6 +16,11 @@ export const MIN_SIZES = [
 ];
 
 class DupesStore {
+  /** Búsqueda en curso: lo que devuelva una anterior se ignora. */
+  private run = 0;
+  /** El usuario pidió una búsqueda nueva: no recuperar el resultado viejo. */
+  private dismissed = false;
+
   phase = $state<DupesPhase>("idle");
   roots = $state<string[]>([]);
   minSize = $state(1024 * 1024);
@@ -44,25 +49,34 @@ class DupesStore {
   }
 
   async restore() {
-    if (this.phase !== "idle") return;
-    const r = await api.dupesReport();
-    if (r) {
+    if (this.phase !== "idle" || this.dismissed) return;
+    const run = this.run;
+    try {
+      const r = await api.dupesReport();
+      if (!r || run !== this.run || this.phase !== "idle") return;
       this.report = r;
       this.phase = "results";
+    } catch (e) {
+      this.error = String(e);
     }
   }
 
   async scan() {
+    const run = ++this.run;
+    this.dismissed = false;
     this.error = null;
     this.lastDelete = null;
     this.phase = "scanning";
     this.progress = { phase: "listing", files: 0 };
     try {
-      this.report = await api.dupesScan(this.roots, this.minSize, this.includeSystem);
+      const report = await api.dupesScan(this.roots, this.minSize, this.includeSystem);
+      if (run !== this.run) return;
+      this.report = report;
       icons.forgetNodes();
       this.autoSelect(this.keep);
       this.phase = "results";
     } catch (e) {
+      if (run !== this.run) return;
       const msg = String(e);
       this.phase = this.report ? "results" : "idle";
       if (!msg.includes("cancel")) this.error = msg;
@@ -109,8 +123,12 @@ class DupesStore {
     }
   }
 
+  /** Vuelve a la pantalla de inicio y olvida el resultado. */
   reset() {
+    this.run++;
+    this.dismissed = true;
     this.phase = "idle";
+    this.report = null;
     this.selected.clear();
     this.lastDelete = null;
   }

@@ -117,7 +117,43 @@ pub struct DupeReport {
     pub elapsed_ms: u64,
 }
 
+impl DupeFile {
+    /// ¿Sigue igual que cuando se comparó? (existe, mismo tamaño y fecha).
+    pub fn unchanged(&self, size: u64) -> bool {
+        std::fs::symlink_metadata(&self.path).is_ok_and(|m| {
+            m.is_file() && m.len() == size && unix_secs(m.modified()) == self.modified
+        })
+    }
+}
+
+/// Por qué no se puede borrar una copia ahora mismo.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Stale {
+    /// La copia a borrar cambió: puede que ya no sea un duplicado.
+    Changed,
+    /// Ninguna de las que se conservan sigue intacta: sería la última copia.
+    LastCopy,
+}
+
 impl DupeReport {
+    /// Comprueba en el disco, justo antes de borrar `id`, que sigue siendo un
+    /// duplicado y que queda otra copia intacta fuera de `deleting`.
+    pub fn check_before_delete(&self, id: u32, deleting: &HashSet<u32>) -> Result<(), Stale> {
+        let Some((g, file)) = self.find(id) else {
+            return Err(Stale::Changed);
+        };
+        let group = &self.groups[g];
+        if !file.unchanged(group.size) {
+            return Err(Stale::Changed);
+        }
+        let kept = |f: &&DupeFile| !deleting.contains(&f.id) && f.unchanged(group.size);
+        if group.files.iter().any(|f| kept(&f)) {
+            Ok(())
+        } else {
+            Err(Stale::LastCopy)
+        }
+    }
+
     /// Grupo y archivo con ese id.
     pub fn find(&self, id: u32) -> Option<(usize, &DupeFile)> {
         self.groups
@@ -173,7 +209,8 @@ pub fn find(
     let mut roots: Vec<&PathBuf> = opts.roots.iter().collect();
     roots.sort_by_key(|r| r.as_os_str().len());
     let mut kept: Vec<&PathBuf> = Vec::new();
-    for r in roots {
+    let excluded = |p: &Path| opts.exclusions.iter().any(|ex| path_within(p, ex));
+    for r in roots.into_iter().filter(|r| !excluded(r)) {
         if !kept.iter().any(|k| path_within(r, k)) {
             kept.push(r);
         }
@@ -303,6 +340,9 @@ fn walk_dir(dir: &Path, w: &Walk, out: &mut Vec<Candidate>) {
             {
                 subdirs.push(path);
             }
+            continue;
+        }
+        if w.opts.exclusions.iter().any(|ex| path_within(&path, ex)) {
             continue;
         }
         let n = w.files.fetch_add(1, Relaxed) + 1;
@@ -454,6 +494,46 @@ mod tests {
                 .groups
                 .is_empty()
         );
+    }
+
+    #[test]
+    fn excluded_roots_and_files_are_not_searched() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for f in ["a", "b", "c"] {
+            fs::write(r.join(f), b"zz").unwrap();
+        }
+        let mut o = opts(r);
+        o.exclusions = vec![r.join("a")];
+        let rep = find(&o, &CancelToken::new(), &|_| {});
+        assert_eq!(rep.groups[0].files.len(), 2);
+        o.exclusions = vec![r.to_path_buf()];
+        assert_eq!(find(&o, &CancelToken::new(), &|_| {}).files_scanned, 0);
+    }
+
+    #[test]
+    fn the_last_intact_copy_is_never_deletable() {
+        let d = tempfile::tempdir().unwrap();
+        let r = d.path();
+        for f in ["a", "b", "c"] {
+            fs::write(r.join(f), b"igual").unwrap();
+        }
+        let rep = find(&opts(r), &CancelToken::new(), &|_| {});
+        let files = &rep.groups[0].files;
+        let deleting = HashSet::from([files[0].id, files[1].id]);
+        let check = |i: usize| rep.check_before_delete(files[i].id, &deleting);
+        assert_eq!(check(0), Ok(()));
+
+        // La que se iba a conservar desaparece o cambia después de comparar.
+        fs::write(&files[2].path, b"editado").unwrap();
+        assert_eq!(check(0), Err(Stale::LastCopy));
+        fs::remove_file(&files[2].path).unwrap();
+        assert_eq!(check(1), Err(Stale::LastCopy));
+
+        // La que se iba a borrar cambió: ya no es un duplicado.
+        fs::write(&files[2].path, b"igual").unwrap();
+        fs::write(&files[0].path, b"otra cosa").unwrap();
+        assert_eq!(check(0), Err(Stale::Changed));
     }
 
     #[test]

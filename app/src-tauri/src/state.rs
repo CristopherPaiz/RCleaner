@@ -41,14 +41,31 @@ pub struct AppState {
     /// Tareas largas en curso (análisis, limpieza, borrado). Mientras haya
     /// alguna, minimizar sólo oculta la ventana: no se destruye.
     pub busy: AtomicUsize,
+    /// De ellas, las que están borrando: cerrar la app las dejaría a medias.
+    pub deleting: AtomicUsize,
+    /// Aviso pendiente del arranque (ajustes dañados). Se enseña una vez.
+    pub notice: Mutex<Option<String>>,
 }
 
 /// Marca una tarea larga mientras vive.
-pub struct Busy<'a>(&'a AtomicUsize);
+pub struct Busy<'a>(&'a AtomicUsize, Option<&'a AtomicUsize>);
+
+impl<'a> Busy<'a> {
+    fn new(busy: &'a AtomicUsize, deleting: Option<&'a AtomicUsize>) -> Self {
+        busy.fetch_add(1, Ordering::SeqCst);
+        if let Some(d) = deleting {
+            d.fetch_add(1, Ordering::SeqCst);
+        }
+        Self(busy, deleting)
+    }
+}
 
 impl Drop for Busy<'_> {
     fn drop(&mut self) {
         self.0.fetch_sub(1, Ordering::SeqCst);
+        if let Some(d) = self.1 {
+            d.fetch_sub(1, Ordering::SeqCst);
+        }
     }
 }
 
@@ -65,9 +82,11 @@ pub struct BackgroundStatus {
 impl AppState {
     pub fn new() -> Self {
         let paths = crp_modules::app_paths();
-        // Ajustes ilegibles → valores por defecto (no impedir que la app abra).
-        let settings = Settings::load(&paths.settings_file()).unwrap_or_default();
+        // Ajustes ilegibles: la app abre igual, pero avisa (sin exclusiones se
+        // limpiaría lo que el usuario pidió conservar).
+        let (settings, recovery) = Settings::recover(&paths.settings_file());
         apply_language(&settings);
+        let notice = recovery.notice();
         Self {
             engine: Mutex::new(crp_modules::engine()),
             paths,
@@ -82,6 +101,8 @@ impl AppState {
             to_tray: AtomicBool::new(false),
             background: Mutex::new(None),
             busy: AtomicUsize::new(0),
+            deleting: AtomicUsize::new(0),
+            notice: Mutex::new(notice),
         }
     }
 
@@ -94,8 +115,22 @@ impl AppState {
 
     /// Cuenta una tarea larga hasta que se suelte el valor devuelto.
     pub fn busy(&self) -> Busy<'_> {
-        self.busy.fetch_add(1, Ordering::SeqCst);
-        Busy(&self.busy)
+        Busy::new(&self.busy, None)
+    }
+
+    /// Como [`busy`](Self::busy), para lo que borra archivos.
+    pub fn busy_deleting(&self) -> Busy<'_> {
+        Busy::new(&self.busy, Some(&self.deleting))
+    }
+
+    pub fn is_deleting(&self) -> bool {
+        self.deleting.load(Ordering::SeqCst) > 0
+    }
+
+    /// Pide que paren todos los borrados en curso.
+    pub fn cancel_deletions(&self) {
+        lock(&self.cancel).cancel();
+        lock(&self.delete_cancel).cancel();
     }
 
     pub fn is_busy(&self) -> bool {
@@ -127,6 +162,14 @@ impl AppState {
     pub fn fresh_token(slot: &Mutex<CancelToken>) -> CancelToken {
         let t = CancelToken::new();
         *lock(slot) = t.clone();
+        t
+    }
+
+    /// Token nuevo para una búsqueda, cancelando la anterior si seguía: sólo la
+    /// última puede dejar su resultado.
+    pub fn restart_token(slot: &Mutex<CancelToken>) -> CancelToken {
+        let t = CancelToken::new();
+        std::mem::replace(&mut *lock(slot), t.clone()).cancel();
         t
     }
 }

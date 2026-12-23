@@ -40,6 +40,13 @@ export interface Pick {
 }
 
 class SpaceStore {
+  /** Análisis en curso: lo que devuelva uno anterior se ignora. */
+  private run = 0;
+  /** Última carpeta pedida: si tarda más que la siguiente, se ignora. */
+  private nav = 0;
+  /** El usuario cerró el resultado: no recuperarlo al volver a la vista. */
+  private dismissed = false;
+
   phase = $state<SpacePhase>("idle");
   target = $state("");
   summary = $state<DiskSummary | null>(null);
@@ -68,16 +75,31 @@ class SpaceStore {
 
   /** Recupera un análisis previo (al volver a la vista). */
   async restore() {
-    if (this.phase !== "idle") return;
-    const s = await api.diskSummary();
-    if (s) {
+    if (this.phase !== "idle" || this.dismissed) return;
+    const run = this.run;
+    try {
+      const s = await api.diskSummary();
+      // Mientras tanto pudo empezar otro análisis.
+      if (!s || run !== this.run || this.phase !== "idle") return;
       this.summary = s;
-      this.phase = "results";
       await this.open(s.root);
+      if (run === this.run) this.phase = "results";
+    } catch (e) {
+      this.error = String(e);
     }
   }
 
+  /** Abre el análisis de `path`: el que ya hay (o está en marcha) o uno nuevo. */
+  async show(path: string) {
+    const same = (a: string) => a.toLowerCase() === path.toLowerCase();
+    if (this.phase === "scanning" && same(this.target)) return;
+    if (this.phase === "results" && this.summary && same(this.summary.path)) return;
+    await this.scan(path);
+  }
+
   async scan(path: string) {
+    const run = ++this.run;
+    this.dismissed = false;
     this.error = null;
     this.target = path;
     this.phase = "scanning";
@@ -85,13 +107,18 @@ class SpaceStore {
     this.picks.clear();
     this.lastDelete = null;
     try {
-      this.summary = await api.diskScan(path);
+      const summary = await api.diskScan(path);
+      if (run !== this.run) return;
+      this.summary = summary;
       icons.forgetNodes();
+      // Los ids son de cada análisis: lo marcado antes ya no vale.
+      this.picks.clear();
       this.tab = "folder";
       this.extFilter = null;
-      await this.open(this.summary.root);
-      this.phase = "results";
+      await this.open(summary.root);
+      if (run === this.run) this.phase = "results";
     } catch (e) {
+      if (run !== this.run) return;
       const msg = String(e);
       this.phase = this.summary ? "results" : "idle";
       if (!msg.includes("cancel")) this.error = msg;
@@ -104,18 +131,22 @@ class SpaceStore {
 
   /** Navega a un nodo: anillos, lista y migas. */
   async open(id: number) {
+    const nav = ++this.nav;
     const [view, entries, crumbs] = await Promise.all([
       api.diskView(id, RINGS),
       api.diskChildren(id),
       api.diskCrumbs(id),
     ]);
-    if (!view) return;
+    if (!view || nav !== this.nav) return;
+    const largest = this.tab === "largest" ? await api.diskLargest(id) : [];
+    const treemap = this.chart === "map" ? await api.diskTreemap(id) : null;
+    if (nav !== this.nav) return;
     this.node = id;
     this.view = view;
     this.entries = entries;
     this.crumbs = crumbs;
-    this.largest = this.tab === "largest" ? await api.diskLargest(id) : [];
-    this.treemap = this.chart === "map" ? await api.diskTreemap(id) : null;
+    this.largest = largest;
+    this.treemap = treemap;
   }
 
   async setChart(chart: SpaceChart) {
@@ -126,7 +157,9 @@ class SpaceStore {
       /* sin almacenamiento: sólo esta sesión */
     }
     try {
-      this.treemap = chart === "map" ? await api.diskTreemap(this.node) : null;
+      const nav = this.nav;
+      const treemap = chart === "map" ? await api.diskTreemap(this.node) : null;
+      if (nav === this.nav && this.chart === chart) this.treemap = treemap;
     } catch (e) {
       this.error = String(e);
     }
@@ -135,7 +168,10 @@ class SpaceStore {
   async setTab(tab: SpaceTab) {
     this.tab = tab;
     this.extFilter = null;
-    if (tab === "largest") this.largest = await api.diskLargest(this.node);
+    if (tab !== "largest") return;
+    const nav = this.nav;
+    const largest = await api.diskLargest(this.node);
+    if (nav === this.nav) this.largest = largest;
   }
 
   up() {
@@ -178,7 +214,8 @@ class SpaceStore {
     if (!this.summary) return;
     this.extFilter = ext;
     try {
-      this.extFiles = await api.diskLargest(this.summary.root, ext);
+      const files = await api.diskLargest(this.summary.root, ext);
+      if (this.extFilter === ext) this.extFiles = files;
     } catch (e) {
       this.error = String(e);
     }
@@ -205,8 +242,17 @@ class SpaceStore {
     if (tab !== "folder") await this.setTab(tab);
   }
 
+  /** Vuelve a la lista de unidades y olvida el resultado. */
   reset() {
+    this.run++;
+    this.nav++;
+    this.dismissed = true;
     this.phase = "idle";
+    this.summary = null;
+    this.view = null;
+    this.entries = [];
+    this.crumbs = [];
+    this.treemap = null;
     this.picks.clear();
     this.lastDelete = null;
   }

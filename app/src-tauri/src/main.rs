@@ -14,8 +14,8 @@ mod update;
 
 use state::lock;
 use std::time::Duration;
+use tauri::Manager;
 use tauri_plugin_autostart::MacosLauncher;
-use tauri_plugin_window_state::StateFlags;
 
 /// Argumento con el que Windows abre RCleaner al iniciar sesión: sólo bandeja.
 pub const BACKGROUND_ARG: &str = "--background";
@@ -60,13 +60,6 @@ fn main() {
         .plugin(tauri_plugin_dialog::init())
         .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_opener::init())
-        // Recuerda tamaño, posición y maximizado entre aperturas (también al
-        // volver de la bandeja). La visibilidad la decide `main`, no el plugin.
-        .plugin(
-            tauri_plugin_window_state::Builder::default()
-                .with_state_flags(StateFlags::SIZE | StateFlags::POSITION | StateFlags::MAXIMIZED)
-                .build(),
-        )
         .plugin(tauri_plugin_updater::Builder::new().build())
         .plugin(tauri_plugin_autostart::init(
             MacosLauncher::LaunchAgent,
@@ -74,6 +67,10 @@ fn main() {
         ))
         .manage(state)
         .setup(move |app| {
+            // Las versiones anteriores guardaban aquí dónde quedó la ventana.
+            if let Ok(dir) = app.path().app_config_dir() {
+                let _ = std::fs::remove_file(dir.join(".window-state.json"));
+            }
             tray::create(app.handle())?;
             background::start(app.handle().clone());
             if !background {
@@ -84,6 +81,7 @@ fn main() {
         .on_window_event(tray::on_window_event)
         .invoke_handler(tauri::generate_handler![
             commands::system_info,
+            commands::startup_notice,
             commands::drives,
             commands::history,
             commands::deletions,

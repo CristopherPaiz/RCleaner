@@ -1,8 +1,9 @@
 //! Actualizaciones: `latest.json` de la última release de GitHub, firmada con
 //! la llave cuya parte pública va en `tauri.conf.json`.
 
+use crate::state::AppState;
 use serde::Serialize;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 use tauri_plugin_updater::UpdaterExt;
 
 type CmdResult<T> = Result<T, String>;
@@ -62,6 +63,9 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
     if !installed() {
         return Err("portable".into());
     }
+    if app.state::<AppState>().is_deleting() {
+        return Err(crp_core::t("app.busy_deleting"));
+    }
     let update = app
         .updater()
         .map_err(|e| e.to_string())?
@@ -71,8 +75,8 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         .ok_or_else(|| "no update".to_owned())?;
     let mut done = 0u64;
     let events = app.clone();
-    update
-        .download_and_install(
+    let installer = update
+        .download(
             move |chunk, total| {
                 done += chunk as u64;
                 let _ = events.emit("crp://update", UpdateProgress { done, total });
@@ -81,5 +85,11 @@ pub async fn install_update(app: AppHandle) -> CmdResult<()> {
         )
         .await
         .map_err(|e| e.to_string())?;
+    // La descarga tarda: pudo empezar un borrado mientras tanto, y el
+    // instalador cierra RCleaner.
+    if app.state::<AppState>().is_deleting() {
+        return Err(crp_core::t("app.busy_deleting"));
+    }
+    update.install(installer).map_err(|e| e.to_string())?;
     app.restart()
 }

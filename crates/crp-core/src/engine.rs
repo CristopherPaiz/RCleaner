@@ -115,6 +115,8 @@ impl Engine {
     }
 
     /// Limpia los hallazgos indicados (normalmente los que el usuario marcó).
+    ///
+    /// Si se cancela, lo que aún no empezó no se toca ni aparece en el informe.
     pub fn clean(
         &self,
         findings: &[Finding],
@@ -129,7 +131,10 @@ impl Engine {
 
         let outcomes = findings
             .par_iter()
-            .map(|f| {
+            .filter_map(|f| {
+                if ctx.cancel.is_cancelled() {
+                    return None;
+                }
                 let outcome = match self.module(&f.module_id) {
                     Some(m) => exec::execute(f, m.as_ref(), ctx, opts.dry_run),
                     None => CleanOutcome {
@@ -145,7 +150,7 @@ impl Engine {
                     total,
                     freed_bytes: outcome.freed_bytes,
                 });
-                outcome
+                Some(outcome)
             })
             .collect();
 
@@ -257,6 +262,95 @@ mod tests {
         assert_eq!(r.freed_bytes(), 6);
         assert!(cache.join(r"keep\x").exists());
         assert!(!cache.join("y").exists());
+    }
+
+    /// Módulo con limpieza propia sobre una ruta (como `Windows.old` u Ollama).
+    struct Custom(ModuleMeta, std::path::PathBuf);
+
+    impl CleanerModule for Custom {
+        fn meta(&self) -> &ModuleMeta {
+            &self.0
+        }
+        fn scan(&self, _: &ScanContext) -> crate::Result<Vec<Finding>> {
+            Ok(vec![Finding {
+                id: "test.custom:all".into(),
+                module_id: self.0.id.clone(),
+                category: Category::System,
+                label: "c".into(),
+                detail: None,
+                path: Some(self.1.clone()),
+                bytes: 1,
+                items: 1,
+                risk: crate::Risk::Safe,
+                requires_admin: false,
+                selected: true,
+                age_days: None,
+                warning: None,
+                action: crate::Action::Custom { key: "x".into() },
+            }])
+        }
+        fn clean_custom(&self, _: &Finding, _: &ScanContext) -> crate::Result<CleanOutcome> {
+            std::fs::remove_dir_all(&self.1).unwrap();
+            Ok(CleanOutcome::default())
+        }
+    }
+
+    /// Una carpeta a vaciar, una ruta completa y una limpieza propia.
+    fn three_kinds(root: &std::path::Path) -> (Engine, ScanContext, [std::path::PathBuf; 3]) {
+        let dirs = ["contents", "paths", "custom"].map(|n| root.join("data").join(n));
+        for d in &dirs {
+            std::fs::create_dir_all(d.join("keep")).unwrap();
+            std::fs::write(d.join(r"keep\x"), [0u8; 4]).unwrap();
+            std::fs::write(d.join("y"), [0u8; 6]).unwrap();
+        }
+        let (a, b) = (dirs[0].clone(), dirs[1].clone());
+        let mut e = Engine::new();
+        e.register(PathRuleModule::new(
+            ModuleMeta::new("test.rules", Category::System),
+            move |_| {
+                vec![
+                    Target::contents("a", [a.clone()]),
+                    Target::paths("b", [b.clone()]),
+                ]
+            },
+        ));
+        e.register(Custom(
+            ModuleMeta::new("test.custom", Category::System),
+            dirs[2].clone(),
+        ));
+        (e, ScanContext::new(Env::sandbox(root), false), dirs)
+    }
+
+    #[test]
+    fn exclusions_added_after_the_scan_still_win() {
+        let dir = tempfile::tempdir().unwrap();
+        let (e, mut ctx, dirs) = three_kinds(dir.path());
+        let report = e.scan(&["*".into()], &ctx, &NoProgress);
+        assert_eq!(report.findings.len(), 3);
+        ctx.exclusions = dirs.iter().map(|d| d.join("keep")).collect();
+        let r = e.clean(&report.findings, CleanOptions::default(), &ctx, &NoProgress);
+        for d in &dirs {
+            assert!(d.join(r"keep\x").exists(), "{}", d.display());
+        }
+        assert!(!dirs[0].join("y").exists(), "lo demás sí se vacía");
+        assert_eq!(
+            r.outcomes.iter().filter(|o| !o.errors.is_empty()).count(),
+            2
+        );
+        assert_eq!(r.outcomes[0].deleted, [(dirs[0].clone(), 6)]);
+    }
+
+    #[test]
+    fn cancelling_stops_what_has_not_started() {
+        let dir = tempfile::tempdir().unwrap();
+        let (e, ctx, dirs) = three_kinds(dir.path());
+        let report = e.scan(&["*".into()], &ctx, &NoProgress);
+        ctx.cancel.cancel();
+        let r = e.clean(&report.findings, CleanOptions::default(), &ctx, &NoProgress);
+        assert!(r.outcomes.is_empty());
+        for d in &dirs {
+            assert!(d.join("y").exists(), "{}", d.display());
+        }
     }
 
     #[test]
