@@ -53,7 +53,7 @@ profiles (quick, developer, AI, gamer, deep).
 - **Restart as administrator** (UAC) from the app.
 - Cleanup history (`history.json`, last 500).
 - **MSI** + **NSIS (.exe)** builds, icon, single version in `Cargo.toml`. Optional signing documented.
-- Minor pending items: real code signing (needs a certificate), single instance, system tray.
+- Single instance and system tray ✅. Pending: real code signing (needs a certificate).
 
 ### Phase 3 — Space + duplicates + new UI ✅
 - **New interface** (see [DESIGN.md](DESIGN.md)): icon rail, one screen per tool with its own glyph, round button and color; results as rows per category.
@@ -63,7 +63,8 @@ profiles (quick, developer, AI, gamer, deep).
   - **Duplicates:** size → BLAKE3 of 16 KiB → full BLAKE3; rules out hard links; never reads OneDrive/Drive on-demand files (doesn't download them); skips AppData, `node_modules`, `.git`, Windows, Program Files… by default; auto-selection (keep the oldest/newest/shortest path). Never allows deleting every copy.
 - Everything deleted from Space/Duplicates goes to the **Recycle Bin** (`SHFileOperationW` + a warning if something doesn't fit) and goes through `safety::check_target` + the Windows/Program Files/ProgramData block.
 - CLI: `rcl space <path>` and `rcl dupes <paths…>`.
-- Pending: reading the MFT (faster with admin), alternative treemap, replacing duplicates with hard links.
+- Treemap (WinDirStat style) as an alternative to the radial map ✅.
+- Pending: reading the MFT (faster with admin), replacing duplicates with hard links.
 
 ### Phase 3.5 — Open project ✅
 - **Languages:** Spanish and English (Windows language by default) in the app, engine and CLI, from `locales/*.json`; adding one means adding a file.
@@ -81,8 +82,8 @@ profiles (quick, developer, AI, gamer, deep).
 - `.reg` export beforehand and restore from the app. Restore point (`SystemRestore.CreateRestorePoint`).
 
 ### Phase 6 — Maintenance
-- Startup programs, scheduled tasks, services.
-- Scheduled cleanup (Task Scheduler), `DISM /StartComponentCleanup`, `Windows.old`.
+- Startup programs (Microsoft Store apps included), scheduled tasks, services ✅.
+- `DISM /StartComponentCleanup`, `Windows.old` ✅. Pending: scheduled cleanup (Task Scheduler).
 - Disk health, code signing, zero telemetry.
 
 ## What we will NOT do (on purpose)

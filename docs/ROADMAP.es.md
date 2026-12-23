@@ -53,7 +53,7 @@ de usuario (rápido, programador, IA, gamer, profundo).
 - **Reiniciar como administrador** (UAC) desde la app.
 - Historial de limpiezas (`history.json`, últimas 500).
 - Builds **MSI** + **NSIS (.exe)**, icono, versión única en `Cargo.toml`. Firma opcional documentada.
-- Pendiente menor: firma de código real (requiere certificado), instancia única, bandeja del sistema.
+- Instancia única y bandeja del sistema ✅. Pendiente: firma de código real (requiere certificado).
 
 ### Fase 3 — Espacio + duplicados + nueva UI ✅
 - **Nueva interfaz** (ver [DESIGN.md](DESIGN.es.md)): riel de iconos, una pantalla por herramienta con glifo, botón circular y color propio; resultados en filas por categoría.
@@ -63,7 +63,8 @@ de usuario (rápido, programador, IA, gamer, profundo).
   - **Duplicados:** tamaño → BLAKE3 de 16 KiB → BLAKE3 completo; descarta enlaces duros; nunca lee archivos "a petición" de OneDrive/Drive (no los descarga); omite por defecto AppData, `node_modules`, `.git`, Windows, Program Files…; selección automática (conservar el más antiguo/reciente/ruta más corta). Nunca permite borrar todas las copias.
 - Todo lo eliminado desde Espacio/Duplicados va a la **papelera** (`SHFileOperationW` + aviso si algo no cabe) y pasa por `safety::check_target` + bloqueo de Windows/Program Files/ProgramData.
 - CLI: `rcl space <ruta>` y `rcl dupes <rutas…>`.
-- Pendiente: lectura de la MFT (más rápido con admin), treemap alternativo, reemplazar duplicados por enlaces duros.
+- Mapa de rectángulos (estilo WinDirStat) como alternativa al radial ✅.
+- Pendiente: lectura de la MFT (más rápido con admin), reemplazar duplicados por enlaces duros.
 
 ### Fase 3.5 — Proyecto abierto ✅
 - **Idiomas:** español e inglés (por defecto el de Windows) en app, motor y CLI, desde `locales/*.json`; añadir uno es añadir un archivo.
@@ -81,8 +82,8 @@ de usuario (rápido, programador, IA, gamer, profundo).
 - Export `.reg` previo y restauración desde la app. Punto de restauración (`SystemRestore.CreateRestorePoint`).
 
 ### Fase 6 — Mantenimiento
-- Programas de inicio, tareas programadas, servicios.
-- Limpieza programada (Task Scheduler), `DISM /StartComponentCleanup`, `Windows.old`.
+- Programas de inicio (también los de Microsoft Store), tareas programadas, servicios ✅.
+- `DISM /StartComponentCleanup`, `Windows.old` ✅. Pendiente: limpieza programada (Task Scheduler).
 - Salud de discos, firma de código, telemetría cero.
 
 ## Qué NO se hará (a propósito)

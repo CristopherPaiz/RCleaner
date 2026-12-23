@@ -34,28 +34,30 @@ Chrome, Edge, Brave, Vivaldi, Chromium, Opera, Opera GX, Firefox.
 | `Service Worker\CacheStorage`/`ScriptCache` (offline/PWA data) | 🟡 |
 | Firefox: `cache2`, `startupCache`, `thumbnails`, `jumpListCache` | 🟢 |
 
-Cookies, history, passwords and sessions are **never** touched.
+Cookies (🔴) and history (🔴) only show up if you turn on *Settings ›
+Browser cookies and history*, are never preselected and "All" doesn't mark them.
+Passwords, bookmarks, form data and extensions are **never** touched.
 
 ## Development (`dev.*`)
 
 | id | Path (or variable that overrides it) | Risk |
 |---|---|---|
-| `dev.pip` | `PIP_CACHE_DIR` · `%LOCALAPPDATA%\pip\Cache` | 🟢 |
-| `dev.uv` | `UV_CACHE_DIR` · `%LOCALAPPDATA%\uv\cache` | 🟢 |
-| `dev.poetry` | `POETRY_CACHE_DIR` · `%LOCALAPPDATA%\pypoetry\Cache` | 🟢 |
+| `dev.pip` | `PIP_CACHE_DIR` · `%LOCALAPPDATA%\pip\Cache` | 🟡 |
+| `dev.uv` | `UV_CACHE_DIR` · `%LOCALAPPDATA%\uv\cache` | 🟡 |
+| `dev.poetry` | `cache` and `artifacts` in `POETRY_CACHE_DIR` · `%LOCALAPPDATA%\pypoetry\Cache` (never `virtualenvs`) | 🟡 |
 | `dev.conda` | `*.conda`/`*.tar.bz2` in `pkgs` (anaconda3, miniconda3, miniforge3…) | 🟢 |
-| `dev.npm` | `NPM_CONFIG_CACHE` · `%LOCALAPPDATA%\npm-cache` | 🟢 |
+| `dev.npm` | `NPM_CONFIG_CACHE` · `%LOCALAPPDATA%\npm-cache` | 🟡 |
 | `dev.pnpm` | `%LOCALAPPDATA%\pnpm\store` | 🟡 |
-| `dev.yarn` | `YARN_CACHE_FOLDER` · `%LOCALAPPDATA%\Yarn\Cache`, `~\.yarn\berry\cache` | 🟢 |
-| `dev.bun` | `BUN_INSTALL_CACHE_DIR` · `~\.bun\install\cache` | 🟢 |
+| `dev.yarn` | `YARN_CACHE_FOLDER` · `%LOCALAPPDATA%\Yarn\Cache`, `~\.yarn\berry\cache` | 🟡 |
+| `dev.bun` | `BUN_INSTALL_CACHE_DIR` · `~\.bun\install\cache` | 🟡 |
 | `dev.cargo` | `CARGO_HOME\registry\{cache,src}`, `git\checkouts` | 🟡 |
-| `dev.go` | `GOCACHE` (🟢), `GOMODCACHE` (🟡) | 🟢/🟡 |
+| `dev.go` | `GOCACHE`, `GOMODCACHE` | 🟡 |
 | `dev.gradle` | `GRADLE_USER_HOME\caches`, `wrapper\dists` (🟡), daemon logs (🟢) | 🟡 |
-| `dev.maven` | `~\.m2\repository` | 🟡 |
-| `dev.nuget` | `NuGet\v3-cache` (🟢), `NUGET_PACKAGES` (🟡) | 🟢/🟡 |
+| `dev.maven` | `~\.m2\repository`; artifacts you installed locally (`mvn install`) are kept | 🟡 |
+| `dev.nuget` | `NuGet\v3-cache`, `NuGet\plugins-cache`, `NUGET_PACKAGES` | 🟡 |
 | `dev.editors` | VS Code / Cursor / VSCodium / Windsurf: `Cache`, `CachedData`, `CachedExtensionVSIXs`, `logs`… | 🟢 |
 | `dev.jetbrains` | `%LOCALAPPDATA%\JetBrains\*\caches` and `log` | 🟡 |
-| `dev.projects` | In your project folders: `__pycache__`/`.pytest_cache`/`.mypy_cache`/`.ruff_cache` (🟢, grouped), `node_modules` (with `package.json`), `target` (with `Cargo.toml`), `.next`/`.nuxt`/`.svelte-kit`/`.turbo`/`.parcel-cache`/`.angular`, `.gradle` (🟡), `.venv`/`venv` with `pyvenv.cfg` (🔴). Shows days since the last change. | 🟡 |
+| `dev.projects` | In your project folders: `__pycache__`/`.pytest_cache`/`.mypy_cache`/`.ruff_cache` (🟢, grouped), `node_modules` (with `package.json`), `target` (with `Cargo.toml`), `.next`/`.nuxt`/`.svelte-kit`/`.turbo`/`.parcel-cache`/`.angular`, `.gradle` (🟡), `.venv`/`venv` with `pyvenv.cfg` (🔴). Shows days since the last change. Counts only what is really freed: files hard-linked from a store (pnpm, bun) don't add up. | 🟡 |
 
 Default project folders (if they exist): `~\Documents`, `~\source`,
 `~\repos`, `~\projects`, `~\dev`, `~\code`, `~\src`, `~\workspace`, `~\Github`,

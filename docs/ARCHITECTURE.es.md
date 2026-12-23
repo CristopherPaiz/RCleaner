@@ -30,19 +30,22 @@ tampoco; `modules` y `disk` usan ambos; CLI y app usan `modules`, `disk` y `core
 | `ModuleMeta` | `core::module` | id (`categoria.nombre`), nombre, descripción, categoría, riesgo por defecto, si requiere admin, procesos que bloquean (`.closes(&["chrome.exe"])`) |
 | `CleanerModule` | `core::module` | `scan(ctx) -> Vec<Finding>` (sin efectos) y opcional `clean_custom` |
 | `Finding` | `core::model` | algo limpiable: etiqueta, bytes, elementos, riesgo, `selected`, `age_days`, `warning`, `Action` |
-| `Action` | `core::model` | `DeleteContents{roots, filter}`, `DeletePaths`, `RunCommand`, `Custom` |
+| `Action` | `core::model` | `DeleteContents{roots, filter}`, `DeletePaths{paths, hardlinks}`, `RunCommand`, `Custom` |
 | `Engine` | `core::engine` | registro de módulos, `scan` paralelo (rayon), `clean`; añade avisos si un proceso del módulo está abierto |
-| `Mode` | `core::modes` + `modes/builtin.toml` | lista de selectores (`dev.*`, `!ai.*`, `*`); `modes::all/save_user/delete_user` para los del usuario |
+| `Mode` | `core::modes` + `modes/builtin.toml` | lista de selectores (`dev.*`, `!ai.*`, `*`); `modes::all/save_user/delete_user` para los del usuario (`save_user` recibe el id que se edita y nunca pisa otro modo) |
 | `ScanContext` | `core::context` | `Env` (rutas), cancelación, admin, carpetas de proyectos, **exclusiones**, procesos en marcha |
-| `Settings`, `AppPaths`, historial | `core::settings` | `%APPDATA%\RCleaner\{settings.json, history.json, modes\}` con escritura atómica |
+| `Settings`, `AppPaths`, historial | `core::settings` | `%APPDATA%\RCleaner\{settings.json, history.json, modes\}` con escritura atómica. `Settings::recover` recupera `settings.bak` si el archivo está dañado (se guarda como `settings.damaged.json`) y dice si pudo: las exclusiones nunca se pierden en silencio |
 
 ## Seguridad del borrado
 
 1. **Escanear no escribe.** Sólo `Engine::clean` borra.
-2. `safety::check_target` rechaza raíces de disco, carpetas base del usuario,
-   `Program Files`, `ProgramData`, `C:\Windows`, y todo dentro de
-   `System32`/`SysWOW64`/`WinSxS`/`servicing`/`Boot`. Se aplica a **cada**
-   raíz antes de borrar, aunque el módulo se equivoque.
+2. `safety::check_target` rechaza raíces de disco, carpetas base del usuario
+   (también si se movieron a otra unidad o a OneDrive: `Env::user_folders`) y
+   cualquiera que **contenga** una, `Program Files`, `ProgramData`,
+   `C:\Windows`, y todo dentro de
+   `System32`/`SysWOW64`/`WinSxS`/`servicing`/`Boot`. Una carpeta de primer
+   nivel (`D:\Temp`) sólo vale fuera de la unidad de Windows, o si es `%TEMP%`.
+   Se aplica a **cada** raíz antes de borrar, aunque el módulo se equivoque.
 3. `walkdir` con `follow_links(false)`: symlinks y junctions se eliminan como
    enlace, nunca se recorre su destino (test `never_follows_symlinked_dirs`).
 4. Archivos en uso → se omiten y se cuentan (`skipped_items`), no abortan.
@@ -54,19 +57,27 @@ tampoco; `modules` y `disk` usan ambos; CLI y app usan `modules`, `disk` y `core
 9. **Exclusiones** del usuario: `Target::into_finding` descarta raíces excluidas
    y rutas completas que contengan una exclusión; las exclusiones dentro de una
    carpeta a vaciar viajan en `EntryFilter.exclude` y el recorrido no entra en
-   ellas ni al medir ni al borrar. (Nota: el recorrido es en pre-orden; walkdir
-   con `contents_first` + `filter_entry` salta hermanos.)
+   ellas ni al medir ni al borrar. `exec` las comprueba **otra vez al borrar**,
+   en todas las acciones. (Nota: el recorrido es en pre-orden; walkdir con
+   `contents_first` + `filter_entry` salta hermanos.)
 10. Espacio/Duplicados pasan por `deletable()`: `check_target` siempre aplica;
     `protect::reason` (archivos de sistema) y Program Files/Windows sólo se
     levantan si el usuario activa `allow_system`, y la UI pide confirmación en
-    cada selección así. Las exclusiones nunca se pueden borrar.
-11. Cada borrado se añade a `deleted.log` (líneas JSON, se recorta pasados
-    4 MB) con origen, ruta, tamaño y si fue permanente.
+    cada selección así. Las exclusiones, y las carpetas que contienen alguna,
+    nunca se pueden borrar. Duplicados vuelve a leer cada archivo antes: si
+    cambió, o no queda otra copia, se conserva (`dupes::check_before_delete`).
+11. Cada borrado se añade a `deleted.log` (líneas JSON, hasta el número de
+    registros elegido en Ajustes) con origen, ruta, tamaño y si fue permanente.
 12. Arranque (programas, tareas, servicios) sólo activa/desactiva:
     `StartupApproved` como el Administrador de tareas, `schtasks /Change`,
     `sc config start=`. No se borra nada y de la UI sólo se aceptan elementos
     del último listado.
-13. `unsafe` está prohibido (`#![forbid(unsafe_code)]`) en todo salvo
+13. **Cancelar** para entre raíces y archivos; los hallazgos sin empezar se
+    dejan como están y no salen en el informe. Salir mientras se borra
+    pregunta antes (`tray::quit`).
+14. Las herramientas de Windows se ejecutan con su ruta completa
+    (`exec::system_tool`), nunca desde el `PATH` ni la carpeta actual.
+15. `unsafe` está prohibido (`#![forbid(unsafe_code)]`) en todo salvo
     `crp-platform`, que envuelve la API de Windows.
 
 ## Espacio y duplicados (`crp-disk`)
@@ -140,6 +151,9 @@ app/src/
   lib/nav.svelte.ts    historial de vistas (botones del ratón, Alt+flechas)
   lib/menu.svelte.ts   menú contextual global
   lib/activity.svelte.ts  ruta que se borra y progreso del borrado
+  lib/toast.svelte.ts  avisos breves («Copiado»), con acción opcional
+  lib/motion.ts        todas las animaciones de JS (respeta el movimiento reducido)
+  lib/dialog.ts        foco del teclado dentro de los diálogos
   views/               Home, Clean, Space, Dupes, Settings, About
   components/          Glyph, ActionButton, Dock, Modal, Sunburst, Treemap,
                        ResultList, ConfirmDialog, DeleteFlow, ContextMenu,
@@ -159,7 +173,10 @@ app/src-tauri/src/
   ventana (WebView2 y sus procesos se cierran), suelta los árboles de disco y
   duplicados y recorta la memoria. Si hay una tarea en curso (guarda
   `AppState::busy()`) sólo se oculta. `tray::show` la vuelve a crear desde
-  `tauri.conf.json` (`"create": false`, así `main()` decide si mostrarla).
+  `tauri.conf.json` (`"create": false`, así `main()` decide si mostrarla)
+  oculta, la coloca en el centro del monitor donde está el ratón, como mucho al
+  92 % de su tamaño, y sólo entonces la enseña. La posición y el tamaño **no**
+  se recuerdan.
 - `--background` (inicio con Windows) arranca sin ventana; `--wait-pid` deja
   que un relanzamiento (p. ej. como administrador) espere a que salga la
   instancia anterior. `tauri-plugin-single-instance` manda un segundo arranque
@@ -192,13 +209,15 @@ app/src-tauri/src/
 
 `settings.theme` = `light` / `dark` / `null` (sistema). La UI pone
 `data-theme` en `<html>`; `app.css` define los colores claros para el sistema
-claro y para `data-theme="light"`.
+claro y para `data-theme="light"`. `tray::apply_theme` da a la ventana nativa el
+mismo tema y fondo, para que no destelle al abrirse.
 
 ## Pruebas
 
 - Unitarias en cada módulo con `Env::sandbox(tempdir)`: nunca tocan rutas reales.
-- `cargo test` = core + platform + modules + disk + cli.
+- `cargo test --workspace` = core + platform + modules + disk + cli + app
+  (necesita la carpeta `app/dist`: `npm run build`, o una vacía).
 - Frontend: `cd app; npm run check` (svelte-check, TypeScript estricto) y
   `npm test` (Vitest + jsdom: utilidades, traducciones completas en cada
-  idioma, actualizaciones y la lista de resultados; `invoke` simulado en
-  `src/test/tauri.ts`).
+  idioma, actualizaciones, análisis que se solapan, Resumen, Ajustes y la lista
+  de resultados; `invoke` simulado en `src/test/tauri.ts`).

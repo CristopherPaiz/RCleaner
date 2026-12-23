@@ -25,16 +25,28 @@ resultados densa y clara en Windows). De cada una se tomó una idea, no su aspec
 5. **Riesgo como texto con punto de color**, no píldoras.
 6. Tipografía nativa: *Segoe UI Variable Display* (títulos) y *Text* (resto).
 7. Claro/oscuro según el sistema (o lo que elija el usuario). Animaciones cortas
-   (≤ 350 ms) y desactivadas con `prefers-reduced-motion`.
+   (≤ 400 ms; las cifras que cuentan, hasta 900 ms) y desactivadas con
+   `prefers-reduced-motion`: las de CSS en `app.css`, las de JS pasando por
+   `lib/motion.ts` (nunca importar `svelte/transition` directamente).
+8. **El movimiento explica, no adorna**: algo se desliza porque cambió de sitio
+   (la sección del menú, filas reordenadas), se despliega porque se abrió,
+   cuenta porque la cifra cambió. Curva: `--ease`.
+9. **Se adapta de 640 × 460 a ultrapanorámico.** Márgenes laterales con `--pad`,
+   `--gutter` (listas, hasta 1240 px) o `--narrow` (vistas de lectura, 840 px);
+   nunca píxeles fijos. Las ventanas bajas pierden primero aire, luego las
+   etiquetas, y el botón redondo pasa a píldora. La barra de desplazamiento va
+   siempre en el borde de la ventana.
 
 ## Piezas
 
 | Componente | Uso |
 |---|---|
 | `Glyph` | Baldosa con degradado de la sección + icono; anillo giratorio con `busy`. |
-| `ActionButton` | Botón circular principal (`go` / `stop`). |
+| `ActionButton` | Botón circular principal (`go` / `stop`); píldora en ventanas pequeñas. |
+| `Amount` | Cifra grande de tamaño que cuenta hasta su valor nuevo. |
 | `Dock` | Barra inferior: izquierda (secundario), centro (botón), derecha (resumen). |
-| `Modal` | Diálogo con fondo desenfocado; Escape/clic fuera cierra. |
+| `Modal` | Diálogo con fondo desenfocado; Escape/clic fuera cierra y el foco no sale de él. |
+| `Toaster` | Avisos breves abajo (`toasts.show`), para lo que no se ve en pantalla. |
 | `Sunburst` | Mapa radial (`lib/sunburst.ts` calcula arcos y colores). |
 | `ResultList` | Filas por categoría plegables con sus hallazgos. |
 
